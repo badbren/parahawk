@@ -11,7 +11,7 @@
  * pool-stats' lastFoundHeight (fresh on every tick) is then newer than the
  * newest round.
  */
-import { getRounds, type CompletedRound } from "../data/parasite.js";
+import { addressFromRouterUsername, getRounds, type CompletedRound } from "../data/parasite.js";
 
 const TTL_MS = 10 * 60 * 1000;
 /** After a new block, look again this soon (not a full TTL) so its round shows up. */
@@ -48,9 +48,11 @@ export function lifetimeWorkFrom(
   return { workDiff: roundsWorkDiff + Math.max(0, liveWorkDiff || 0), rounds: roundHeights.length };
 }
 
-interface RoundsSnapshot {
+export interface RoundsSnapshot {
   at: number;
   heights: number[];
+  /** Who found them, newest block first, each wallet once. Parasite names finders in full. */
+  finders: string[];
   /** The completed rounds' work, summed. */
   workDiff: number;
 }
@@ -71,6 +73,7 @@ function createRoundsCache(fetchRounds: () => Promise<CompletedRound[]>, ttlMs: 
           cache = {
             at: now,
             heights: done.map((r) => r.height),
+            finders: [...new Set([...done].sort((a, b) => b.height - a.height).map((r) => addressFromRouterUsername(r.winner ?? "")))].filter(Boolean),
             workDiff: done.reduce((sum, r) => sum + (r.totalWorkDiff > 0 ? r.totalWorkDiff : 0), 0),
           };
         }
@@ -110,7 +113,9 @@ export function createLifetimeWork(fetchRounds: () => Promise<CompletedRound[]> 
   return lifetimeWorkVia(createRoundsCache(fetchRounds, ttlMs));
 }
 
-// One shared rounds list for both.
+// One shared rounds list for all three.
 const rounds = createRoundsCache(getRounds, TTL_MS);
+/** The found blocks themselves (services/miner-ranks.ts adds up everyone's work on them). */
+export const finishedRounds = (lastFoundHeight: number | null, now = Date.now()): Promise<RoundsSnapshot | null> => rounds(lastFoundHeight, now);
 export const blocksFound: BlocksFound = blocksFoundVia(rounds);
 export const lifetimeWork: LifetimeWorkFn = lifetimeWorkVia(rounds);

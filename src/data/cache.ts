@@ -35,13 +35,20 @@ export class Cached<T> {
   }
 }
 
-/** fetch JSON with a timeout; throws on non-2xx or timeout. */
+/** A non-2xx answer. `status` lets a caller tell "not allowed" from "down". */
+export class HttpError extends Error {
+  constructor(readonly status: number, url: string) {
+    super(`${url} → HTTP ${status}`);
+  }
+}
+
+/** fetch JSON with a timeout; throws on non-2xx (HttpError) or timeout. */
 export async function fetchJson<T>(url: string, timeoutMs = 8000): Promise<T> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: ctrl.signal, headers: { accept: "application/json" } });
-    if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
+    if (!res.ok) throw new HttpError(res.status, url);
     return (await res.json()) as T;
   } finally {
     clearTimeout(t);

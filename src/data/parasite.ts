@@ -1,5 +1,5 @@
 import { config } from "../config.js";
-import { Cached, fetchJson } from "./cache.js";
+import { Cached, HttpError, fetchJson } from "./cache.js";
 import type {
   PoolStats,
   UserStats,
@@ -24,6 +24,9 @@ import type {
  *   GET /api/highest-diff?limit=25              → [{block_height, top_diff_address(masked),
  *                                                 difficulty, block_timestamp}]
  *   GET /api/leaderboard?type=difficulty|loyalty&limit&round=current
+ *   GET /api/rounds/<height|current>?type=work|difficulty|participation&limit
+ *                                               → a round's miners (masked), max 999, no private ones
+ *   GET /api/user/<addr>/rounds?limit           → that miner's work + exact ranks per round (403 = private)
  *   GET /api/router/orders                      → Refinery order book (FULL addresses)
  *   GET /api/user/<addr> , /api/account/<addr>  → per-address stats
  *   GET /api/highest-diff?address=<addr>&type=user-diffs&limit → that address's diffs
@@ -396,6 +399,94 @@ export async function getRounds(): Promise<CompletedRound[]> {
       }));
   } catch {
     return [];
+  }
+}
+
+// ── who worked on a round ─────────────────────────────────────────────────────
+
+/** What Parasite can rank a round's miners by. */
+export type RoundSort = "work" | "difficulty" | "participation";
+
+/** Parasite lists at most this many miners per round, whatever `limit` asks for. */
+export const ROUND_LIST_MAX = 999;
+
+interface RoundMinerRow {
+  address?: string;
+  total_work?: number;
+  top_diff?: number;
+  blocks_participated?: number;
+}
+
+/** What one miner did in one round. */
+export interface RoundWork {
+  /** Work done, in difficulty units. */
+  workDiff: number;
+  /** Best single share. */
+  bestDiff: number;
+  /** Bitcoin blocks they worked through. */
+  blocks: number;
+}
+
+export interface RoundMiner extends RoundWork {
+  /** Masked by Parasite: "bc1q...l3kv". */
+  address: string;
+}
+
+const roundWork = (r: RoundMinerRow): RoundWork => ({
+  workDiff: Number(r.total_work ?? 0),
+  bestDiff: Number(r.top_diff ?? 0),
+  blocks: Number(r.blocks_participated ?? 0),
+});
+
+/**
+ * A round's miners, best first: a found block's height, or "current" for the
+ * block being mined now. Private accounts are left out by Parasite. Null while
+ * Parasite is still adding up a round that just ended (it answers 202, with no
+ * list), so "not ready" never reads as "nobody mined". Throws when it's down.
+ */
+export async function getRoundMiners(round: number | "current", sort: RoundSort): Promise<RoundMiner[] | null> {
+  const rows = await fetchJson<RoundMinerRow[]>(`${base()}/api/rounds/${round}?type=${sort}&limit=${ROUND_LIST_MAX}`);
+  if (!Array.isArray(rows)) return null;
+  return rows.map((r) => ({ address: String(r.address ?? ""), ...roundWork(r) }));
+}
+
+interface MinerRoundRow extends RoundMinerRow {
+  block_height?: number;
+  rank?: number;
+  work_rank?: number;
+  blocks_rank?: number;
+  total_participants?: number;
+}
+
+export interface MinerRounds {
+  /** The block being mined now; null when this address hasn't worked on it. Ranks count everyone, private miners too. */
+  current: (RoundWork & { workRank: number; diffRank: number; blocksRank: number; participants: number }) | null;
+  /** Their work on each block already found (only the ones they worked on). */
+  finished: Array<{ height: number; workDiff: number }>;
+}
+
+/** One miner's own rounds, by full address. "private" when they've hidden their account on Parasite. */
+export async function getMinerRounds(address: string): Promise<MinerRounds | "private"> {
+  try {
+    const r = await fetchJson<{ current_round?: MinerRoundRow | null; history?: MinerRoundRow[] }>(
+      `${base()}/api/user/${encodeURIComponent(address)}/rounds?limit=100`,
+    );
+    const c = r.current_round;
+    return {
+      current: c
+        ? {
+            ...roundWork(c),
+            workRank: Number(c.work_rank ?? 0),
+            diffRank: Number(c.rank ?? 0),
+            blocksRank: Number(c.blocks_rank ?? 0),
+            participants: Number(c.total_participants ?? 0),
+          }
+        : null,
+      finished: (r.history ?? []).map((h) => ({ height: Number(h.block_height ?? 0), workDiff: Number(h.total_work ?? 0) })),
+    };
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 403) return "private";
+    throw err;
   }
 }
 

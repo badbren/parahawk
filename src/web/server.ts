@@ -4,6 +4,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import { config } from "../config.js";
 import { renderOverview } from "./pages/overview.js";
+import { isLiveBoard, renderBoardRows, renderYou, whoIs } from "./miner-board.js";
 import { hashrateGauge, gaugeScaleFor } from "./gauge.js";
 import { renderHistory } from "./pages/history.js";
 import { renderAbout } from "./pages/about.js";
@@ -58,6 +59,7 @@ import { inscribeRouter } from "./inscribe-routes.js";
 import { priceRouter } from "./price-routes.js";
 import { adminRouter } from "./admin-routes.js";
 import { recordActivity } from "../activity/record.js";
+import { sharedActivityStore } from "../activity/store.js";
 import { PHD_TO_DIFF } from "../math/constants.js";
 import { getBlockTimestamp } from "../data/mempool.js";
 
@@ -289,7 +291,7 @@ export function createServer(): express.Express {
   // how Xverse reaches a page it cannot see inside the desktop's iframe. It is
   // per-request only, so the next navigation is the desktop again.
   const assetVersion = computeAssetVersion();
-  const UNGATED = ["/api", "/assets", "/art", "/overview/gauge", "/potmath/card", "/potmath.js", "/hit", "/healthz", "/account/nonce"];
+  const UNGATED = ["/api", "/assets", "/art", "/overview/gauge", "/overview/board", "/overview/you", "/potmath/card", "/potmath.js", "/hit", "/healthz", "/account/nonce"];
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD") return next();
     if (UNGATED.some((p) => req.path === p || req.path.startsWith(p + "/"))) return next();
@@ -323,6 +325,30 @@ export function createServer(): express.Express {
     const h = o.pool.poolHashratePhs;
     return hashrateGauge({ value: h, max: gaugeScaleFor(h), unit: "PH/s", size: 352 });
   }));
+  // The homepage leaderboard: every row Parasite lists for one tab (the page
+  // itself carries the top 100)…
+  app.get("/overview/board/:board", (req, res, next) => {
+    const { board } = req.params;
+    if (!isLiveBoard(board)) return next();
+    return page(() => renderBoardRows(board))(req, res);
+  });
+  // …and where one person ranks: ?address=, or the address a signed-in visitor
+  // mines to (the one they saved in their Profile, else the one they signed in with).
+  app.get("/overview/you", async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    try {
+      const who = await whoIs(String(req.query.address ?? ""), async () => {
+        const session = getSession(req);
+        if (!session) return null;
+        const saved = await sharedActivityStore().get(session.address).catch(() => null);
+        return saved?.poolAddress ?? session.address;
+      });
+      res.type("html").send(await renderYou(who));
+    } catch (err) {
+      console.error("[/overview/you] failed:", err);
+      res.status(500).type("text").send("internal error");
+    }
+  });
   app.get("/board", page(renderBoard));
   app.get("/badges", page(renderBadges));
   // The Block Hunt board, as a Parahawk tab (?window=today|week|all).

@@ -1,13 +1,13 @@
 import { renderPage } from "../layout.js";
 import { getOverview } from "../../services/overview.js";
 import { potMathFromOverview } from "../../services/potmath.js";
-import { getLeaderboard } from "../../data/parasite.js";
 import { getRecentBlocks, renderBlocksStrip } from "../../data/blocks.js";
 import { hashrateGauge, gaugeScaleFor } from "../gauge.js";
 import { getAddressResolver, type AddressResolver } from "../../services/winners.js";
 import { lifetimeWork } from "../../services/pool-blocks.js";
-import { walletCell, walletNames, type WalletNames } from "../addr.js";
-import type { LeaderboardEntry } from "../../data/types.js";
+import { liveRoundOf, minerRanks } from "../../services/miner-ranks.js";
+import { walletNames } from "../addr.js";
+import { MINER_BOARD_CSS, MINER_BOARD_JS, loadBoards, minerBoardCard, shownAddresses } from "../miner-board.js";
 import {
   fmtHashrate,
   fmtDiff,
@@ -21,20 +21,6 @@ import {
 /** The gauge full-scale, matching parasite.space's 0–9,999 PH/s dial. */
 const GAUGE_MAX = 9999;
 
-function lbTable(rows: LeaderboardEntry[], kind: "difficulty" | "loyalty", resolve: AddressResolver, names?: WalletNames): string {
-  if (rows.length === 0) return `<p class="muted-note">no entries yet</p>`;
-  const head = kind === "difficulty" ? "Best diff" : "Blocks";
-  const body = rows
-    .slice(0, 8)
-    .map(
-      (e) => `<tr><td class="dim">${e.rank}</td><td>${walletCell(e.address, resolve, names)}</td><td>${
-        kind === "difficulty" ? fmtDiff(e.bestDiff ?? 0) : fmtInt(e.blocks ?? 0)
-      }</td></tr>`,
-    )
-    .join("");
-  return `<table><tr><th>#</th><th>Address</th><th>${head}</th></tr>${body}</table>`;
-}
-
 /** Small coloured delta of a trailing average vs the live gauge. */
 function trendVsLive(avg: number, live: number): string {
   if (live <= 0) return "";
@@ -45,16 +31,17 @@ function trendVsLive(avg: number, live: number): string {
 }
 
 export async function renderOverview(): Promise<string> {
-  const [o, lb, blocks, resolve] = await Promise.all([
-    getOverview(),
-    getLeaderboard().catch(() => ({ difficulty: [], loyalty: [] })),
+  const overview = getOverview();
+  const [o, boards, blocks, resolve] = await Promise.all([
+    overview,
+    minerRanks.live().catch(async () => liveRoundOf((await overview).pool)).then((live) => loadBoards(live)),
     getRecentBlocks(26).catch(() => []),
     getAddressResolver().catch(() => (() => null) as AddressResolver),
   ]);
-  // Profile names next to the wallets in the two top-8 tables (one batched lookup).
+  // Profile names next to the wallets on the leaderboard (one batched lookup).
   // …and the pool's Lifetime Work (every finished round + this one; cached rounds list).
   const [names, lifetime] = await Promise.all([
-    walletNames([...lb.difficulty.slice(0, 8), ...lb.loyalty.slice(0, 8)].map((e) => e.address), resolve),
+    walletNames(shownAddresses(boards), resolve),
     lifetimeWork(o.pool.workSinceLastBlockDiff ?? 0, o.pool.lastFoundHeight > 0 ? o.pool.lastFoundHeight : null).catch(() => null),
   ]);
   const pm = potMathFromOverview(o);
@@ -67,6 +54,7 @@ export async function renderOverview(): Promise<string> {
   const highestPctOfBlock = (o.pool.highestDiffSinceBlock / o.pool.networkDifficulty) * 100;
 
   const body = `
+<div id="ovtop">
 ${renderBlocksStrip(blocks)}
 
 <h1>Parasite Pool — live</h1>
@@ -110,20 +98,23 @@ ${renderBlocksStrip(blocks)}
   <div class="card"><div class="k">Network difficulty</div><div class="v">${fmtDiff(o.pool.networkDifficulty)}</div><div class="sub">retarget → ${pm.nextD.toFixed(2)}T</div></div>
 </div>
 
-<h2>Leaderboard — since last block</h2>
-<div class="grid" style="grid-template-columns:minmax(300px,1fr) minmax(300px,1fr)">
-  <div class="card"><div class="k">🥑 Top difficulty</div>${lbTable(lb.difficulty, "difficulty", resolve, names)}<p class="muted-note" style="margin:8px 0 0"><a href="/board">full Bravocado board →</a></p></div>
-  <div class="card"><div class="k">🏆 Top loyalty (blocks)</div>${lbTable(lb.loyalty, "loyalty", resolve, names)}</div>
 </div>
 
+<h2>Leaderboard</h2>
+${minerBoardCard(boards, resolve, names)}
+
+<div id="ovfoot">
 <p class="muted-note" style="margin-top:24px">
   Finder gets 1 BTC; the remaining ~2.15 BTC splits among miners by shares since the previous block.
   <a href="/about">How payouts work →</a>
 </p>
 <p class="muted-note">data ${o.freshness.stale ? "stale" : "fresh"} · pool ${timeAgo(o.freshness.pool.lastSuccess)} · chain ${timeAgo(o.freshness.chain.lastSuccess)}</p>
+</div>
 <script>
-// Refresh the hashrate gauge on its own every 10s (no flash), and do a full
-// refresh of the rest of the page every 30s.
+// Refresh the hashrate gauge on its own every 10s, and everything else every
+// 30s. Both in place: a reload would close the open leaderboard tab and lose
+// your spot in the list. The leaderboard takes its own part of the fresh page
+// from "ov:fresh" (miner-board.ts).
 (function(){
   function refreshGauge(){
     fetch("/overview/gauge",{cache:"no-store"})
@@ -131,9 +122,29 @@ ${renderBlocksStrip(blocks)}
       .then(function(html){ if(html){var el=document.getElementById("gaugebox"); if(el) el.innerHTML=html;} })
       .catch(function(){});
   }
+  function refresh(){
+    fetch(location.pathname+location.search,{cache:"no-store"})
+      .then(function(r){return r.ok?r.text():null;})
+      .then(function(html){
+        if(!html) return;
+        var fresh=new DOMParser().parseFromString(html,"text/html"), top=document.getElementById("ovtop");
+        // The page was rebuilt since this one opened: start over with the new one.
+        if(!fresh.getElementById("ovtop")||!fresh.getElementById("mb")){ location.reload(); return; }
+        var strip=top.querySelector(".mp-strip"), at=strip?strip.scrollLeft:0;
+        top.innerHTML=fresh.getElementById("ovtop").innerHTML;
+        strip=top.querySelector(".mp-strip"); if(strip) strip.scrollLeft=at;
+        document.getElementById("ovfoot").innerHTML=fresh.getElementById("ovfoot").innerHTML;
+        var was=document.querySelector("main .stale"), now=fresh.querySelector("main .stale");
+        if(was) was.remove();
+        if(now) top.before(now);
+        document.dispatchEvent(new CustomEvent("ov:fresh",{detail:fresh}));
+      })
+      .catch(function(){});
+  }
   setInterval(refreshGauge, 10000);
-  setTimeout(function(){location.reload();}, 30000);
+  setInterval(refresh, 30000);
 })();
+${MINER_BOARD_JS}
 </script>
 
 <style>
@@ -150,6 +161,7 @@ ${renderBlocksStrip(blocks)}
   transform:translateX(-100%);animation:powerflow 4s ease-in-out infinite}
 @keyframes powerflow{0%{transform:translateX(-100%)}60%,100%{transform:translateX(100%)}}
 .hrgauge{max-width:100%;height:auto}
+${MINER_BOARD_CSS}
 </style>
 `;
 

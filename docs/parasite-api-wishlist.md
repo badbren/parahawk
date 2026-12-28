@@ -10,6 +10,11 @@ Several are just "fix a mislabeled field" or "raise a limit" — cheap wins.
 ## Tier 1 — the big unlocks
 
 **1. Per-wallet work in the current round (shares/work since the last block).**
+✅ *It exists (found 2026-12-28):* `/api/rounds/current?type=work&limit=999` lists it per
+miner, `/api/user/<addr>/rounds` gives one miner's work and exact rank per round, and
+`/api/rounds/<height>` has past rounds. The Overview leaderboard uses all three. Still
+missing: anything past the top 999 in a list. The original ask, for the record:
+
 This is the #1 ask. There's no way to get a miner's *round* contribution — the
 `round=current` difficulty leaderboard returns their best-ever share, not their
 cumulative round work (we verified: the round diffs sum to ~500T while
