@@ -44,7 +44,8 @@ export interface PoolStats {
   lastBlockFoundHeight?: number;
 }
 
-export type OrderStatus = "active" | "fulfilled" | "expired";
+/** "pending" is waiting for its payment. "expired" never got one. "cancelled" stopped part-way. */
+export type OrderStatus = "pending" | "active" | "fulfilled" | "expired" | "cancelled";
 
 export interface RefineryOrder {
   id: string;
@@ -79,8 +80,8 @@ export interface UserStats {
   bestDifficulty: number;
   /** Total accumulated work, in difficulty units. */
   totalWorkDiff: number;
-  /** Refinery orders belonging to this address. */
-  orders: RefineryOrder[];
+  /** Refinery orders belonging to this address, or null when Parasite didn't answer: not the same as having none. */
+  orders: RefineryOrder[] | null;
   /** Number of workers/rigs on this address. */
   workers?: number;
   /** Individual rigs (Bitaxe, NerdQAxe, …) with live hashrate + best diff. */
@@ -96,7 +97,7 @@ export interface UserStats {
   blocksFound?: number;
   /** Distinct blocks this address landed a share in. */
   blocksParticipated?: number;
-  /** Lifetime count of Refinery rental orders from this address. */
+  /** Refinery rental orders from this address, all time, not counting ones that were never paid. */
   refineryOrderCount?: number;
   /** Lightning payout address on file, if public. */
   lnAddress?: string;

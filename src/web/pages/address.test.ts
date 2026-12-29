@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+vi.hoisted(() => {
+  process.env.PARASITE_BASE_URL = "https://parasite.test";
+  process.env.MEMPOOL_BASE_URL = "https://mempool.test/api";
+});
 // Nothing here may reach a real database: opening a wallet page records the visit.
 vi.mock("../../db/index.js", async () => {
   const { MemoryStore } = await import("../../db/memory.js");
@@ -15,11 +19,19 @@ import { renderAddress, stakeSection } from "./address.js";
 const T = 1e12;
 /** 5T on this block (1% of the pool's 500T); the lifetime counter says 13.3T. */
 const row = (total_work: number, blocks_participated = 20_489) => ({ rank: 59, blocks_rank: 1184, work_rank: 17, total_participants: 6183, top_diff: 3.68 * T, blocks_participated, total_work });
-const EARLIER = [{ block_height: 958527, total_work: 4 * T }, { block_height: 958212, total_work: 3 * T }, { block_height: 954873, total_work: 0.05 * T }];
+const EARLIER = [{ block_height: 958527, total_work: 4 * T, is_winner: true }, { block_height: 958212, total_work: 3 * T }, { block_height: 954873, total_work: 0.05 * T }];
+/** Every block the pool has found, for someone who was there for all of them. */
+const ALL_FIVE = [958527, 958212, 954873, 945601, 938713].map((block_height) => ({ block_height, total_work: T, is_winner: block_height === 954873 }));
+/** Their badges name the first three and only count the rest. */
+const BADGES = { block: { total: 5, bucket: { count: 2 }, unique: [{ blockheight: 938713 }, { blockheight: 945601 }, { blockheight: 954873 }] }, block_winner: { total: 1, unique: [{ blockheight: 954873 }] } };
+/** One running (40 of 100 PHd), one done, one small, and one that was never paid. */
+const rental = (id: number, status: string, requested: number, delivered: number) => ({ id, status, username: "bc1qoldtimer.refinery", requested_hash_days: requested * 1e15, delivered_hash_days: delivered * 1e15, hashrate: 0, best_share: 1e9 });
+const RENTALS = [rental(9, "active", 100, 40), rental(8, "fulfilled", 60, 60), rental(7, "fulfilled", 0.25, 0.25), rental(6, "expired", 500, 0)];
 const WALLETS: Record<string, [status: number, body: unknown]> = {
   bc1qveteran: [200, { current_round: row(5 * T), history: EARLIER }],
   bc1qnewcomer: [200, { current_round: row(5 * T), history: [] }],
   bc1qretired: [200, { current_round: null, history: EARLIER }],
+  bc1qoldtimer: [200, { current_round: row(5 * T), history: ALL_FIVE }],
   bc1qhidden: [403, { error: "This user profile is private" }],
   bc1qnoanswer: [503, {}],
 };
@@ -33,8 +45,10 @@ function answer(url: string): Response {
   if (p === "/api/pool-stats") return json({ hashrate: 99e15, lastBlockTime: "958527", highestDifficulty: "104T", users: 900, workers: 2000, workSinceLastBlock: 500 * T });
   if (p === "/api/pool-stats/historical") return json([]);
   if (p.startsWith("/api/user/")) return json({ hashrate: 1e15, workers: 1, bestDifficulty: "3.68T", uptime: "9d", workerData: [] });
-  if (p.startsWith("/api/account/")) return json({ account: { total_diff: 13.3 * T, metadata: { block_count: 60_000, badges: { types: {} } } } });
-  if (p === "/api/highest-diff" || p.endsWith("/orders")) return json([]);
+  if (p.startsWith("/api/account/")) return json({ account: { total_diff: 13.3 * T, metadata: { block_count: 60_000, badges: { types: /oldtimer|hidden/.test(p) ? BADGES : {} } } } });
+  const renter = new URL(url).searchParams.get("address");
+  if (p === "/api/refinery/orders") return renter === "bc1qnoanswer" ? json({}, 503) : json(renter === "bc1qoldtimer" ? RENTALS : []);
+  if (p === "/api/highest-diff") return json([]);
   if (p.endsWith("/blocks/tip/height")) return new Response("982087");
   if (p.endsWith("/blocks")) return json([{ height: 982087, difficulty: 127 * T }]);
   if (p.endsWith("/prices")) return json({ USD: 100_000 });
@@ -92,7 +106,7 @@ describe("your cut", () => {
     const html = stakeSection(roundStake({ rounds: { current, finished: [] }, potW: 500, potBlocks: 9, btcUsd: 100_000, orders: [] }), 0);
     expect(html).toContain("<strong>12.35M</strong>, is <strong>&lt;0.01%</strong> of everyone's");
     expect(html).toContain("after the pool's last block.</p>");
-    expect(html).not.toContain("Rental-based");
+    expect(html).not.toContain("rentals running now");
   });
 
   it("shows what running rentals alone are worth, when there are any", () => {
@@ -100,8 +114,29 @@ describe("your cut", () => {
     const orders = [{ status: "active" as const, requestedPhd: 200, deliveredPhd: 100, progressPercent: 50 }];
     const html = stakeSection(roundStake({ rounds: { current, finished: [] }, potW: 500, potBlocks: 200, btcUsd: 100_000, orders }), 958_527);
     // 100 PHd is 2.01T of the 5T: 0.402% of the pot.
-    expect(html.split("Rental-based estimate")[1]).toContain("~854,250 sats");
-    expect(html).toContain("the part of your cut that comes from <strong>100 PHd</strong> of rented work on this block");
+    expect(html.split("From rentals running now")[1]).toContain("~854,250 sats");
+    expect(html).toContain("from the <strong>100 PHd</strong> your active Refinery orders have delivered so far");
+  });
+
+  it("counts the rentals that were paid for, everywhere, and sets the rest apart", async () => {
+    const text = (await renderAddress("bc1qoldtimer")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(text).toContain("Rental orders 3 1 active now");
+    expect(text).toContain("Work ordered 160 PHd 3 orders · 1 more never paid");
+    expect(text).toContain("63 % fill"); // 100.25 of the 160.25 PHd paid for
+    expect(text).toContain("7 Refinery fulfilled 0.25 PHd");
+    expect(text).toContain("From rentals running now · part of the cut above ~341,700 sats"); // 40 PHd = 0.804T of 500T
+    expect(text).toContain("from the 40 PHd your active Refinery orders have delivered so far");
+    const p = await getPoolHeadline("bc1qoldtimer");
+    expect(p).toMatchObject({ refineryOrders: 3, activeOrders: 1 });
+    expect(p.rentalStake!.sats).toBeCloseTo(341_700, 0);
+  });
+
+  it("doesn't call it 'no orders' when Parasite just didn't answer", async () => {
+    const rentals = async (a: string) => (await renderAddress(a)).split('id="rentals"')[1]!.split("<h2")[0]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const down = await rentals("bc1qnoanswer"), none = await rentals("bc1qnewcomer");
+    expect(down).toContain("Parasite didn't share this wallet's orders just now");
+    expect(down).not.toMatch(/no orders|0 sats|0 PHd/);
+    expect(none).toContain("no orders");
   });
 
   it("is the same number in the Profile", async () => {
@@ -109,5 +144,33 @@ describe("your cut", () => {
     expect((await getPoolHeadline("bc1qretired")).stake).toEqual({ sats: 0, usd: 0, pct: 0, status: "ok" });
     expect((await getPoolHeadline("bc1qhidden")).stake.status).toBe("private");
     expect((await getPoolHeadline("bc1qnoanswer")).stake.status).toBe("unknown");
+  });
+});
+
+describe("blocks this wallet is in", () => {
+  const blocks = async (address: string) => {
+    const html = await renderAddress(address), text = (x: string) => x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return { card: text(html.split("Blocks contributed")[1]!.split('<div class="card">')[0]!), found: text(html.split("Blocks found")[1]!.split('<div class="card">')[0]!), list: text((html.split('id="blocks">')[1] ?? "").split("<h2")[0]!) };
+  };
+
+  it("lists every found block they worked on, not just the three their badge names", async () => {
+    const b = await blocks("bc1qoldtimer");
+    expect(b.list).toContain("Found 1 block outright. Worked on 5 blocks the pool found. Click a height");
+    expect(b.list).toContain("#958,527 #958,212 🥇 #954,873 #945,601 #938,713");
+    expect(b.card).toMatch(/^5 of the pool's found blocks · mined through 60,000 Bitcoin blocks/);
+    expect(b.found).toMatch(/^1 /);
+  });
+
+  it("falls back to the badges for a private wallet, and says the list is short", async () => {
+    const b = await blocks("bc1qhidden");
+    expect(b.list).toContain("Worked on 5 blocks the pool found (Parasite names only the first few).");
+    expect(b.list).toContain("🥇 #954,873 #945,601 #938,713");
+    expect(b.card).toMatch(/^5 /);
+  });
+
+  it("leaves the list out for someone who has only worked on this block", async () => {
+    const b = await blocks("bc1qnewcomer");
+    expect(b.list).toBe("");
+    expect(b.card).toMatch(/^0 of the pool's found blocks/);
   });
 });

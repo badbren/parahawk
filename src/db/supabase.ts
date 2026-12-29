@@ -289,10 +289,12 @@ export class SupabaseStore implements Store {
     }));
   }
 
-  async trackAddress(address: string): Promise<void> {
+  async trackAddresses(addresses: readonly string[]): Promise<void> {
+    if (addresses.length === 0) return;
+    const first_seen = iso(Date.now());
     await this.db
       .from("tracked_addresses")
-      .upsert({ address, first_seen: iso(Date.now()) }, { onConflict: "address", ignoreDuplicates: true });
+      .upsert(addresses.map((address) => ({ address, first_seen })), { onConflict: "address", ignoreDuplicates: true });
   }
 
   async getStaleTrackedAddresses(limit: number): Promise<TrackedAddress[]> {

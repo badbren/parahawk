@@ -1,15 +1,13 @@
 import { getAllTimeTopDifficulty, getRouterOrders } from "../data/parasite.js";
+import { finishedRounds } from "./pool-blocks.js";
 
 /**
  * The all-time Bravocado ("cado") winners: every miner whose best-ever share is
  * ≥10T. Sourced from the all-time difficulty leaderboard (masked addresses).
  *
- * Parasite masks leaderboard addresses as `bc1q…<last4>`, but the Refinery order
- * book (`/api/router/orders`) carries FULL addresses — so a masked winner who
- * has ever rented can be matched back to their full address by last-4 (only when
- * that last-4 is unique in the order book, to avoid false joins). Matched
- * winners become clickable through to their full wallet stats page; the rest
- * stay masked. Cached ~10 min.
+ * Parasite masks leaderboard addresses, so a winner links to their wallet page
+ * only when getAddressResolver knows who's behind the mask; the rest stay
+ * masked. Cached ~10 min.
  */
 
 const TEN_T = 10e12;
@@ -20,7 +18,7 @@ export interface CadoWinner {
   rank: number;
   /** masked address exactly as the leaderboard reports it (bc1q…xxxx). */
   maskedAddress: string;
-  /** full bc1q address if uniquely matched via the order book, else null. */
+  /** full address when getAddressResolver knows it, else null. */
   fullAddress: string | null;
   /** best-ever share difficulty, in difficulty units. */
   bestDiff: number;
@@ -41,33 +39,18 @@ export async function getCadoWinners(): Promise<CadoWinnersData> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.data;
 
   try {
-    const [rows, orders] = await Promise.all([
-      getAllTimeTopDifficulty(100),
-      getRouterOrders().catch(() => []),
-    ]);
+    const [rows, resolve] = await Promise.all([getAllTimeTopDifficulty(100), getAddressResolver()]);
     const overs = rows.filter((r) => (r.bestDiff ?? 0) >= TEN_T);
-
-    // last-4 → full addresses seen in the order book (for the masked→full join).
-    const byLast4 = new Map<string, string[]>();
-    for (const o of orders) {
-      const a = o.address;
-      if (!a || !a.startsWith("bc1")) continue;
-      const k = a.slice(-4);
-      const arr = byLast4.get(k) ?? [];
-      if (!arr.includes(a)) arr.push(a);
-      byLast4.set(k, arr);
-    }
 
     const winners = overs
       .slice()
       .sort((a, b) => (b.bestDiff ?? 0) - (a.bestDiff ?? 0))
       .map((r, i) => {
         const masked = String(r.address);
-        const cand = byLast4.get(masked.slice(-4)) ?? [];
         return {
           rank: i + 1,
           maskedAddress: masked,
-          fullAddress: cand.length === 1 ? cand[0]! : null,
+          fullAddress: resolve(masked),
           bestDiff: r.bestDiff ?? 0,
           blocks: r.blocks ?? 0,
         };
@@ -91,27 +74,30 @@ export async function getCadoWinnerAddresses(): Promise<string[]> {
   return winners.map((w) => w.fullAddress).filter((a): a is string => !!a);
 }
 
-/**
- * A masked→full address resolver built from the Refinery order book, so masked
- * leaderboard entries (bc1q…last4) can be linked to their real wallet page when
- * the last-4 is unique. Returns a function; null when no unique full match.
- * Cached ~30s via getRouterOrders' own cache.
- */
+/** Finds the full address behind a masked one, or null when we don't know it. */
 export type AddressResolver = (masked: string) => string | null;
 
+/** All a masked address ("bc1q...l3kv") shows of the full one. */
+const ends = (a: string): string => a.slice(0, 4) + a.slice(-4);
+
+/**
+ * Links masked leaderboard entries to their wallet pages. Parasite gives full
+ * addresses in two places: everyone who ever rented through the Refinery, and
+ * the pool's block finders. A masked address is theirs when exactly one of them
+ * fits it. (Checked 2026-12-28 on the 999 biggest miners: 360 fit, and all 360
+ * had done exactly the masked miner's work.)
+ */
 export async function getAddressResolver(): Promise<AddressResolver> {
-  const orders = await getRouterOrders().catch(() => []);
-  const byLast4 = new Map<string, string[]>();
-  for (const o of orders) {
-    const a = o.address;
-    if (!a || !a.startsWith("bc1")) continue;
-    const k = a.slice(-4);
-    const arr = byLast4.get(k) ?? [];
-    if (!arr.includes(a)) arr.push(a);
-    byLast4.set(k, arr);
+  const [orders, found] = await Promise.all([getRouterOrders(), finishedRounds(null).catch(() => null)]);
+  const byEnds = new Map<string, Set<string>>();
+  for (const a of [...orders.map((o) => o.address), ...(found?.finders ?? [])]) {
+    if (!a.startsWith("bc1")) continue;
+    const known = byEnds.get(ends(a));
+    if (known) known.add(a);
+    else byEnds.set(ends(a), new Set([a]));
   }
-  return (masked: string) => {
-    const c = byLast4.get(String(masked).slice(-4)) ?? [];
-    return c.length === 1 ? c[0]! : null;
+  return (masked) => {
+    const fits = byEnds.get(ends(masked));
+    return fits?.size === 1 ? [...fits][0]! : null;
   };
 }

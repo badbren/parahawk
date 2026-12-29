@@ -26,9 +26,9 @@ diff). Without it we can only *estimate* "your cut if the pot cracks now."
 `/api/account/<addr>`, and on the `round=current` leaderboard rows.
 
 **2. Full (or opt-in unmasked) miner addresses — or a badges endpoint.**
-Addresses are masked (`bc1q…last4`) everywhere except the current Refinery order
-book (~349 addresses), so we can only look up badges/stats for a small slice of
-the ~3k miners. To fetch any wallet's badges we need its *full* address, which
+Addresses are masked (`bc1q…last4`) everywhere except the Refinery's orders (668
+wallets as of 2026-12-28), so we can only look up badges/stats for a small slice of
+the ~6k miners. To fetch any wallet's badges we need its *full* address, which
 isn't exposed.
 → *Unlocks:* complete badge/achievement counts, a real "most badges"
 leaderboard, and per-wallet pages for everyone — not just current renters.
@@ -68,13 +68,12 @@ the recent window.
 *Ideal:* a higher/paginated limit, and ideally *all* ≥10T shares per block, not
 only the single top one.
 
-**7. Order book: history, price, and timestamps.** `/api/router/orders` is
-current-only (~349 addresses, ~2,100 orders), with no order placed/filled
-timestamps and no price-paid per order.
+**7. Order book: price and timestamps.** `/api/refinery/orders` (it replaced
+`/api/router/orders`) has the whole history now, ~4,800 orders, but still no order
+placed/filled timestamps and no price-paid per order.
 → *Unlocks:* accurate rental spend/ROI (right now cost is *estimated* at the
 live hashprice), all-time renter stats, and rental-vs-hit correlation.
-*Ideal:* `created_at`/`filled_at`, `price_sats_per_phd` (what the order paid),
-and a paginated historical orders endpoint.
+*Ideal:* `created_at`/`filled_at`, and `price_sats_per_phd` (what the order paid).
 
 ---
 

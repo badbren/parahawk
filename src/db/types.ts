@@ -105,8 +105,8 @@ export interface Store {
   /** All indexed wallets' badges, newest-updated first. */
   getAccountBadges(limit: number): Promise<AccountBadges[]>;
 
-  /** Register an address (from a search or enumeration) for ongoing indexing. */
-  trackAddress(address: string): Promise<void>;
+  /** Register addresses (from a search or enumeration) for ongoing indexing. Known ones stay as they are. */
+  trackAddresses(addresses: readonly string[]): Promise<void>;
   /** Tracked addresses due for a refresh — least-recently-snapshotted first. */
   getStaleTrackedAddresses(limit: number): Promise<TrackedAddress[]>;
   /** Mark that an address was just snapshotted (resets its staleness). */

@@ -33,11 +33,11 @@ describe("getMinerRounds", () => {
   it("reads the live block's exact ranks and the work on earlier blocks", async () => {
     answer(200, {
       current_round: { rank: 19, blocks_rank: 28, work_rank: 3, total_participants: 6182, top_diff: 19691396781284.13, blocks_participated: 23513, total_work: 27316706203980 },
-      history: [{ block_height: 958527, work_rank: 1, total_work: 2830104052742 }, { block_height: 958212, work_rank: 2, total_work: 4189586175830 }],
+      history: [{ block_height: 958527, work_rank: 1, total_work: 2830104052742, is_winner: true }, { block_height: 958212, work_rank: 2, total_work: 4189586175830, is_winner: false }],
     });
     expect(await getMinerRounds("bc1qexample")).toEqual({
       current: { workDiff: 27316706203980, bestDiff: 19691396781284.13, blocks: 23513, workRank: 3, diffRank: 19, blocksRank: 28, participants: 6182 },
-      finished: [{ height: 958527, workDiff: 2830104052742 }, { height: 958212, workDiff: 4189586175830 }],
+      finished: [{ height: 958527, workDiff: 2830104052742, won: true }, { height: 958212, workDiff: 4189586175830, won: false }],
     });
   });
 

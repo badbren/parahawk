@@ -135,9 +135,9 @@ export class MemoryStore implements Store {
       .slice(0, limit);
   }
 
-  async trackAddress(address: string): Promise<void> {
-    if (!this.tracked.has(address)) {
-      this.tracked.set(address, { address, firstSeen: Date.now(), lastSnapshotAt: null });
+  async trackAddresses(addresses: readonly string[]): Promise<void> {
+    for (const address of addresses) {
+      if (!this.tracked.has(address)) this.tracked.set(address, { address, firstSeen: Date.now(), lastSnapshotAt: null });
     }
   }
 

@@ -113,7 +113,7 @@ export async function renderOrderBooks(): Promise<string> {
       : orders
           .slice(0, 50)
           .map((o) => {
-            const sc = o.status === "fulfilled" ? "green" : o.status === "expired" ? "red" : "amber";
+            const sc = o.status === "fulfilled" ? "green" : o.status === "expired" || o.status === "cancelled" ? "red" : "amber";
             const addr = o.address ?? "";
             const prov = o.provider ?? "UNKNOWN";
             const provClass = prov === "Refinery" ? "green" : "dim";

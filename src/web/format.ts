@@ -42,7 +42,9 @@ export function fmtPct(n: number, digits = 1): string {
 
 export function fmtPhd(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k PHd`;
-  return `${n.toFixed(0)} PHd`;
+  if (n >= 10 || !(n > 0)) return `${n.toFixed(0)} PHd`;
+  // Small orders and home miners would round down to nothing.
+  return n < 0.01 ? "<0.01 PHd" : `${Number(n.toFixed(n < 1 ? 2 : 1))} PHd`;
 }
 
 /** Duration from hours → "1d 4h" / "18h" / "45m". */

@@ -1,5 +1,5 @@
 import { config } from "../config.js";
-import { Cached, HttpError, fetchJson } from "./cache.js";
+import { Cached, HttpError, fetchJson, keep } from "./cache.js";
 import { canonicalAddress } from "../profile/rules.js";
 import type {
   PoolStats,
@@ -28,7 +28,9 @@ import type {
  *   GET /api/rounds/<height|current>?type=work|difficulty|participation&limit
  *                                               → a round's miners (masked), max 999, no private ones
  *   GET /api/user/<addr>/rounds?limit           → that miner's work + exact ranks per round (403 = private)
- *   GET /api/router/orders                      → Refinery order book (FULL addresses)
+ *   GET /api/refinery/orders?address&kind=bucket&limit&cursor
+ *                                               → Refinery orders ever placed, newest first (FULL
+ *                                                 addresses), max 500 a call; cursor = "ids below this"
  *   GET /api/user/<addr> , /api/account/<addr>  → per-address stats
  *   GET /api/highest-diff?address=<addr>&type=user-diffs&limit → that address's diffs
  * Network difficulty + BTC price come from mempool.space (see mempool.ts); the
@@ -278,17 +280,30 @@ export async function getLeaderboard(): Promise<Leaderboard> {
   }
 }
 
-// ── Refinery order book (/api/router/orders) ─────────────────────────────────
+// ── Refinery orders (/api/refinery/orders) ───────────────────────────────────
 
 interface RouterOrder {
   id: number;
   status: string;
-  username: string; // "<address>.refinery"
-  requested_hash_days: number;
+  username: string; // "<address>.refinery", or a worker name the buyer picked
+  requested_hash_days: number | null;
   hashrate: number; // H/s
   delivered_hash_days: number;
   best_share: number | null;
 }
+
+/** Parasite's statuses → ours. */
+const ORDER_STATUS: Record<string, OrderStatus> = {
+  pending: "pending",
+  in_mempool: "pending",
+  active: "active",
+  fulfilled: "fulfilled",
+  expired: "expired",
+  cancelled: "cancelled",
+  disconnected: "cancelled",
+};
+/** Still going, so what we last read of it may be out of date. */
+const isOpen = (o: RouterOrder): boolean => !["fulfilled", "expired", "cancelled", "disconnected"].includes(o.status);
 
 /** The bc1… address is everything before the first "." in the username. */
 export function addressFromRouterUsername(username: string): string {
@@ -310,19 +325,16 @@ export function providerFromRouterUsername(username: string): string {
   return u.slice(dot + 1).toLowerCase() === "refinery" ? "Refinery" : "UNKNOWN";
 }
 
-function mapRouterOrder(o: RouterOrder): RefineryOrder & { address: string } {
+/** An order and the wallet it mines for, by full address. */
+export type WalletOrder = RefineryOrder & { address: string };
+
+function mapRouterOrder(o: RouterOrder): WalletOrder {
   const requested = Number(o.requested_hash_days ?? 0);
   const delivered = Number(o.delivered_hash_days ?? 0);
   const progress = requested > 0 ? Math.min(100, (delivered / requested) * 100) : 0;
-  const status: OrderStatus =
-    o.status === "fulfilled" || o.status === "complete"
-      ? "fulfilled"
-      : o.status === "expired"
-        ? "expired"
-        : "active";
   return {
     id: String(o.id),
-    status,
+    status: ORDER_STATUS[o.status] ?? "pending",
     requestedPhd: requested / H_PER_PH,
     deliveredPhd: delivered / H_PER_PH,
     hashratePhs: Number(o.hashrate ?? 0) / H_PER_PH,
@@ -333,22 +345,74 @@ function mapRouterOrder(o: RouterOrder): RefineryOrder & { address: string } {
   };
 }
 
-/** Short cache so the many per-page consumers of the (large) order book share
- *  one fetch: address page, winners board, and the masked→full resolver. */
-const routerOrdersCache = new Cached<Array<RefineryOrder & { address: string }>>(30_000);
+/** The most orders Parasite gives per call. */
+const ORDERS_PAGE = 500;
+const ORDERS_WAIT_MS = 5_000;
 
-/** Raw router orders with the address attached (used for per-address filtering). */
-export async function getRouterOrders(): Promise<Array<RefineryOrder & { address: string }>> {
-  const cached = routerOrdersCache.get();
-  if (cached && !routerOrdersCache.freshness().stale) return cached;
-  try {
-    const rows = await fetchJson<RouterOrder[]>(`${base()}/api/router/orders`);
-    const mapped = (Array.isArray(rows) ? rows : []).map(mapRouterOrder);
-    routerOrdersCache.set(mapped);
-    return mapped;
-  } catch {
-    return routerOrdersCache.get() ?? [];
-  }
+/**
+ * Up to 500 orders, newest first: the ones with an id below `before`, and only
+ * `address`'s when given. "bucket" is what people rent; the few others are the
+ * pool's own, with no size and no buyer.
+ */
+async function ordersPage(before?: number, address?: string): Promise<RouterOrder[]> {
+  const rows = await fetchJson<RouterOrder[]>(
+    `${base()}/api/refinery/orders?kind=bucket&limit=${ORDERS_PAGE}` +
+      (before === undefined ? "" : `&cursor=${before}`) +
+      (address === undefined ? "" : `&address=${encodeURIComponent(address)}`),
+    ORDERS_WAIT_MS,
+  );
+  if (!Array.isArray(rows)) throw new Error("refinery orders: not a list");
+  return rows;
+}
+
+/**
+ * Reads every order ever placed, newest first. There are thousands, but a
+ * finished one never changes: after the first read, only the newest page is read
+ * again, and further back only while an order there was still open.
+ */
+export function orderBookReader(): () => Promise<WalletOrder[]> {
+  const book = new Map<number, RouterOrder>();
+  return async () => {
+    let latest = 0;
+    let oldestOpen = Infinity;
+    for (const o of book.values()) {
+      latest = Math.max(latest, o.id);
+      if (isOpen(o)) oldestOpen = Math.min(oldestOpen, o.id);
+    }
+    const from = Math.min(latest, oldestOpen); // nothing read yet: 0, all the way back
+    const newest = await ordersPage();
+    // A page is 500 orders, so it covers at least the 500 ids below its cursor.
+    const cursors: number[] = [];
+    if (newest.length === ORDERS_PAGE) for (let c = newest.at(-1)!.id; c > from; c -= ORDERS_PAGE) cursors.push(c);
+    const older = await Promise.all(cursors.map((c) => ordersPage(c)));
+    for (const o of [...older.flat(), ...newest]) book.set(o.id, o);
+    return [...book.values()].sort((a, b) => b.id - a.id).map(mapRouterOrder);
+  };
+}
+
+/** One read for everything on a page that needs it: links, names, Order Books. */
+const orderBook = keep(orderBookReader(), 30_000);
+
+/** Every Refinery order with its wallet, newest first. Empty when Parasite won't say. */
+export function getRouterOrders(): Promise<WalletOrder[]> {
+  return orderBook("all").catch((err: Error) => {
+    console.error("[refinery orders]", err.message);
+    return [];
+  });
+}
+
+/** Someone's money went into it: not still waiting, and not run out unpaid. */
+export const wasPaid = (o: Pick<RefineryOrder, "status">): boolean => o.status !== "pending" && o.status !== "expired";
+
+/** One wallet's Refinery orders, all of them, newest first. */
+export async function getWalletOrders(address: string): Promise<RefineryOrder[]> {
+  const rows: RouterOrder[] = [];
+  let page: RouterOrder[];
+  do {
+    page = await ordersPage(rows.at(-1)?.id, address);
+    rows.push(...page);
+  } while (page.length === ORDERS_PAGE);
+  return rows.map(mapRouterOrder).map(({ address: _a, ...order }) => order);
 }
 
 export async function getRefineryState(): Promise<RefineryState> {
@@ -457,13 +521,14 @@ interface MinerRoundRow extends RoundMinerRow {
   work_rank?: number;
   blocks_rank?: number;
   total_participants?: number;
+  is_winner?: boolean;
 }
 
 export interface MinerRounds {
   /** The block being mined now; null when this address hasn't worked on it. Ranks count everyone, private miners too. */
   current: (RoundWork & { workRank: number; diffRank: number; blocksRank: number; participants: number }) | null;
-  /** Their work on each block already found (only the ones they worked on). */
-  finished: Array<{ height: number; workDiff: number }>;
+  /** Their work on each block already found (only the ones they worked on), and whether theirs was the winning share. */
+  finished: Array<{ height: number; workDiff: number; won: boolean }>;
 }
 
 /** Pages show a miner's rounds next to other things, so a slow answer isn't waited for as long as usual. */
@@ -488,7 +553,7 @@ export async function getMinerRounds(address: string): Promise<MinerRounds | "pr
             participants: Number(c.total_participants ?? 0),
           }
         : null,
-      finished: (r.history ?? []).map((h) => ({ height: Number(h.block_height ?? 0), workDiff: Number(h.total_work ?? 0) })),
+      finished: (r.history ?? []).map((h) => ({ height: Number(h.block_height ?? 0), workDiff: Number(h.total_work ?? 0), won: h.is_winner === true })),
     };
   } catch (err) {
     if (err instanceof HttpError && err.status === 403) return "private";
@@ -539,7 +604,7 @@ export async function getUserStats(address: string): Promise<UserStats> {
   //   /api/user/<addr>            → hashrate(H/s), workers, bestDifficulty("906G"), workerData[]
   //   /api/account/<addr>         → account.total_diff (Total Work), metadata.block_count
   //   /api/highest-diff?address=… → this address's per-block best shares
-  //   /api/router/orders          → filtered by address for its Refinery orders
+  //   /api/refinery/orders?address=… → its Refinery orders
   const encoded = encodeURIComponent(address);
   const [user, account, diffs, orders] = await Promise.all([
     fetchJson<UserApi>(`${base()}/api/user/${encoded}`).catch(() => ({}) as UserApi),
@@ -547,13 +612,15 @@ export async function getUserStats(address: string): Promise<UserStats> {
     fetchJson<HighestDiffRow[]>(
       `${base()}/api/highest-diff?address=${encoded}&type=user-diffs&limit=100`,
     ).catch(() => [] as HighestDiffRow[]),
-    getRouterOrders().catch(() => [] as Array<RefineryOrder & { address: string }>),
+    getWalletOrders(address).catch((err: Error) => {
+      console.error("[wallet orders]", err.message);
+      return null;
+    }),
   ]);
 
   const diffsMax = (diffs ?? []).reduce((m, d) => Math.max(m, Number(d.difficulty ?? 0)), 0);
   const bestDifficulty = Math.max(parseDiffStr(user.bestDifficulty ?? 0), diffsMax);
   const totalWorkDiff = Number(account.account?.total_diff ?? 0) || diffsMax;
-  const myOrders = orders.filter((o) => o.address === address).map(({ address: _a, ...rest }) => rest);
   const rigs = (user.workerData ?? [])
     .map((w) => ({
       name: String(w.name ?? "?"),
@@ -590,7 +657,7 @@ export async function getUserStats(address: string): Promise<UserStats> {
     hashratePhs: Number(user.hashrate ?? 0) / H_PER_PH,
     bestDifficulty,
     totalWorkDiff,
-    orders: myOrders,
+    orders,
     workers: user.workers,
     rigs,
     blockCount: account.account?.metadata?.block_count,
@@ -598,7 +665,8 @@ export async function getUserStats(address: string): Promise<UserStats> {
     cadosWon: badgeTotal("bravocado"),
     blocksFound: blockWinnerHeights.length,
     blocksParticipated: badgeTotal("block"),
-    refineryOrderCount: badgeTotal("refinery"),
+    // The badge counts finished orders only, so it just stands in when the orders can't be read.
+    refineryOrderCount: orders ? orders.filter(wasPaid).length : badgeTotal("refinery"),
     lnAddress: account.account?.ln_address,
     diffHistory,
     badges,

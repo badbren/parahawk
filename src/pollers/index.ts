@@ -133,7 +133,8 @@ async function seedContributorUniverse(): Promise<void> {
   // Block finders (winner_username on completed rounds) are the one other place
   // Parasite exposes a full address — index them too.
   for (const r of rounds) if (r.winner && r.winner.startsWith("bc1")) universe.add(r.winner);
-  for (const address of universe) await store.trackAddress(address);
+  // In one write: there are hundreds, and this runs inside a time-limited cron call.
+  await store.trackAddresses([...universe]);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { renderPage } from "../layout.js";
-import { getUserStats } from "../../data/parasite.js";
+import { getUserStats, wasPaid } from "../../data/parasite.js";
 import { getOverview } from "../../services/overview.js";
 import { getStore } from "../../db/index.js";
 import { computeOdometer } from "../../math/work.js";
@@ -36,20 +36,21 @@ function pct(p: number): string {
 }
 
 function orderRows(
-  orders: { id: string; status: string; requestedPhd: number; deliveredPhd?: number; hashratePhs: number; bestShare: number; progressPercent: number; provider?: string }[],
+  orders: { id: string; status: string; requestedPhd: number; deliveredPhd?: number; hashratePhs: number; bestShare: number; progressPercent: number; provider?: string }[] | null,
 ): string {
+  if (!orders) return `<tr><td colspan="6" class="dim">Parasite didn't share this wallet's orders just now. Try again in a minute.</td></tr>`;
   if (orders.length === 0) return `<tr><td colspan="6" class="dim">no orders</td></tr>`;
   return orders
     .slice()
     .sort((a, b) => b.requestedPhd - a.requestedPhd)
     .map((o) => {
-      const statusColor = o.status === "fulfilled" ? "green" : o.status === "expired" ? "red" : "amber";
+      const statusColor = o.status === "fulfilled" ? "green" : o.status === "expired" || o.status === "cancelled" ? "red" : "amber";
       const prov = o.provider ?? "UNKNOWN";
       return `<tr>
         <td>${esc(o.id)}</td>
         <td class="${prov === "Refinery" ? "green" : "dim"}">${esc(prov)}</td>
         <td class="${statusColor}">${o.status}</td>
-        <td>${Math.round(o.requestedPhd)} PHd</td>
+        <td>${fmtPhd(o.requestedPhd)}</td>
         <td>${fmtDiff(o.bestShare)}</td>
         <td><div class="bar"><span style="width:${Math.min(100, o.progressPercent)}%"></span></div> ${o.progressPercent}%</td>
       </tr>`;
@@ -78,7 +79,7 @@ export function stakeSection(st: RoundStake, lastFound: number): string {
     st.earlierWorkDiff > 0 ? ` The <strong>${fmtWork(st.earlierWorkDiff)}</strong> this wallet did before that is left out.` : ""
   }</p>`;
   const rental = !(st.rentalRoundPhd > 0) ? "" : `
-<div class="card" style="margin-top:12px"><div class="k">🏭 Rental-based estimate <span class="dim">· from your active orders</span></div><div class="v">~${fmtInt(st.rentalStakeSats)} sats${usd(st.rentalStakeUsd, 18)}</div><div class="sub">the part of your cut that comes from <strong>${fmtPhd(st.rentalRoundPhd)}</strong> of rented work on this block, without your own rigs.</div></div>`;
+<div class="card" style="margin-top:12px"><div class="k">🏭 From rentals running now <span class="dim">· part of the cut above</span></div><div class="v">~${fmtInt(st.rentalStakeSats)} sats${usd(st.rentalStakeUsd, 18)}</div><div class="sub">from the <strong>${fmtPhd(st.rentalRoundPhd)}</strong> your active Refinery orders have delivered so far.</div></div>`;
   return `
 <h2>Your stake in this pot <span class="dim" style="font-size:13px">· this block only</span></h2>
 <div class="card" style="border-color:#33501f;background:#0d1408">
@@ -114,7 +115,7 @@ export async function renderAddress(addressRaw: string): Promise<string> {
   // (Parasite has no historical per-address hashrate endpoint), and index this
   // wallet's badges for the /badges tab. Fire-and-forget.
   const store = getStore();
-  void store.trackAddress(address).catch(() => {}); // index it from now on
+  void store.trackAddresses([address]).catch(() => {}); // index it from now on
   void store
     .insertAddressSnapshot({
       address,
@@ -144,7 +145,7 @@ export async function renderAddress(addressRaw: string): Promise<string> {
 
   // Your stake in the CURRENT pot. The math lives in services/round-stake.ts,
   // which the Profile's Parahawk section shares.
-  const stake = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: btc, orders: u.orders });
+  const stake = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: btc, orders: u.orders ?? [] });
   const luck = odo.luckRatio >= 1.1 ? "🍀 luckier than expected" : odo.luckRatio <= 0.9 ? "🥲 below expectation" : "≈ on expectation";
   const luckClass = odo.luckRatio >= 1.1 ? "green" : odo.luckRatio <= 0.9 ? "red" : "amber";
 
@@ -172,16 +173,20 @@ export async function renderAddress(addressRaw: string): Promise<string> {
       : `<div class="${cls}" title="${title}">${inner}</div>`;
   }).join("");
 
-  // Blocks this wallet is in (from account badges' unique heights).
-  const blockWinner = u.blockWinnerHeights ?? [];
-  const blockPart = u.blockHeights ?? [];
+  // The pool's found blocks this wallet worked on, from Parasite's per-block
+  // records. Its badges stand in for a private wallet, or when Parasite doesn't
+  // answer; they name only a wallet's first three blocks.
+  const worked = rounds && rounds !== "private" ? rounds.finished.filter((r) => r.workDiff > 0) : null;
+  const blockWinner = worked ? worked.filter((r) => r.won).map((r) => r.height) : (u.blockWinnerHeights ?? []);
+  const blockPart = worked ? worked.map((r) => r.height) : (u.blockHeights ?? []);
+  const blocksIn = worked ? worked.length : (u.blocksParticipated ?? blockPart.length);
   const winnerSet = new Set(blockWinner);
   const allBlocks = [...new Set([...blockWinner, ...blockPart])].sort((a, b) => b - a);
   const blocksSection =
     allBlocks.length > 0
       ? `
 <h2 id="blocks">🧱 Blocks this wallet is in</h2>
-<p class="muted-note">${blockWinner.length ? `🥇 Found <strong>${blockWinner.length}</strong> block${blockWinner.length === 1 ? "" : "s"} outright. ` : ""}Landed a share in <strong>${blockPart.length}</strong> block${blockPart.length === 1 ? "" : "s"}. Click a height to open it on mempool.space.</p>
+<p class="muted-note">${blockWinner.length ? `🥇 Found <strong>${blockWinner.length}</strong> block${blockWinner.length === 1 ? "" : "s"} outright. ` : ""}Worked on <strong>${fmtInt(blocksIn)}</strong> block${blocksIn === 1 ? "" : "s"} the pool found${allBlocks.length < blocksIn ? " (Parasite names only the first few)" : ""}. Click a height to open it on mempool.space.</p>
 <div class="blockchips">${allBlocks
           .map(
             (h) =>
@@ -194,12 +199,14 @@ export async function renderAddress(addressRaw: string): Promise<string> {
   const hashprice = o.pool.hashpriceSatsPerPhd || 0;
   const delivered = (ord: { deliveredPhd?: number; requestedPhd: number; progressPercent: number }) =>
     ord.deliveredPhd ?? (ord.requestedPhd * ord.progressPercent) / 100;
-  const totalDeliveredPhd = u.orders.reduce((s, ord) => s + delivered(ord), 0);
-  const totalRequestedPhd = u.orders.reduce((s, ord) => s + ord.requestedPhd, 0);
+  const orders = u.orders ?? [];
+  const totalDeliveredPhd = orders.reduce((s, ord) => s + delivered(ord), 0);
+  const totalRequestedPhd = orders.filter(wasPaid).reduce((s, ord) => s + ord.requestedPhd, 0);
+  const neverPaid = orders.filter((x) => x.status === "expired").length;
   const spendSats = totalDeliveredPhd * hashprice;
   const spendUsd = btc > 0 ? (spendSats / 1e8) * btc : 0;
-  const activeOrders = u.orders.filter((x) => x.status === "active").length;
-  const lifetimeOrders = u.refineryOrderCount ?? u.orders.length;
+  const activeOrders = orders.filter((x) => x.status === "active").length;
+  const lifetimeOrders = u.refineryOrderCount ?? 0;
 
   // ── charts data ──────────────────────────────────────────────────────────────
   const since14d = Date.now() - 14 * 86_400_000;
@@ -240,8 +247,8 @@ export async function renderAddress(addressRaw: string): Promise<string> {
 
 <div class="grid statrow" style="margin-top:22px">
   <div class="card"><div class="k">🥑 Cados won</div><div class="v green">${fmtInt(cadosWon)}</div><div class="sub">${cadoSub}</div></div>
-  <div class="card"><div class="k">🥇 Blocks found</div><div class="v">${fmtInt(u.blocksFound ?? 0)}</div><div class="sub">shares that solved a block</div></div>
-  <div class="card"><div class="k">⛏️ Blocks contributed</div><div class="v">${fmtInt(u.blocksParticipated ?? 0)}</div><div class="sub">${u.blockCount ? `${fmtInt(u.blockCount)} lifetime shares` : "blocks landed a share in"}</div></div>
+  <div class="card"><div class="k">🥇 Blocks found</div><div class="v">${fmtInt(blockWinner.length)}</div><div class="sub">shares that solved a block</div></div>
+  <div class="card"><div class="k">⛏️ Blocks contributed</div><div class="v">${fmtInt(blocksIn)}</div><div class="sub">of the pool's found blocks${u.blockCount ? ` · mined through ${fmtInt(u.blockCount)} Bitcoin blocks` : ""}</div></div>
   <div class="card"><div class="k">🏭 Rental orders</div><div class="v">${fmtInt(lifetimeOrders)}</div><div class="sub">${activeOrders ? `${activeOrders} active now` : "lifetime Refinery orders"}</div></div>
 </div>
 
@@ -272,11 +279,11 @@ ${blocksSection}
 </div>
 
 <h2 id="rentals">🏭 Rental history &amp; spend</h2>
-<div class="grid statrow">
+${u.orders ? `<div class="grid statrow">
   <div class="card"><div class="k">Estimated spend</div><div class="v">${fmtSats(spendSats)}</div><div class="sub">${spendUsd > 0 ? `≈ ${fmtUsd(spendUsd)} · ` : ""}~${Math.round(totalDeliveredPhd).toLocaleString("en-US")} PHd delivered @ live hashprice</div></div>
-  <div class="card"><div class="k">Work ordered</div><div class="v">${Math.round(totalRequestedPhd).toLocaleString("en-US")}<small class="dim" style="font-size:15px"> PHd</small></div><div class="sub">${fmtInt(u.orders.length)} orders shown · ${fmtInt(lifetimeOrders)} lifetime</div></div>
+  <div class="card"><div class="k">Work ordered</div><div class="v">${Math.round(totalRequestedPhd).toLocaleString("en-US")}<small class="dim" style="font-size:15px"> PHd</small></div><div class="sub">${fmtInt(lifetimeOrders)} order${lifetimeOrders === 1 ? "" : "s"}${neverPaid ? ` · ${fmtInt(neverPaid)} more never paid` : ""}</div></div>
   <div class="card"><div class="k">Delivered</div><div class="v">${totalRequestedPhd > 0 ? Math.round((totalDeliveredPhd / totalRequestedPhd) * 100) : 0}<small class="dim" style="font-size:15px">% fill</small></div><div class="sub">${activeOrders} active now</div></div>
-</div>
+</div>` : ""}
 <div class="tscroll" style="margin-top:12px"><table>
   <thead><tr><th>ID</th><th>Via</th><th>Status</th><th>Requested</th><th>Best share</th><th>Progress</th></tr></thead>
   <tbody>${orderRows(u.orders)}</tbody>

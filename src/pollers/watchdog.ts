@@ -33,13 +33,16 @@ export async function checkWatches(store: Store): Promise<void> {
 async function checkOne(store: Store, sub: WatchSubscription): Promise<void> {
   if (sub.id === undefined) return;
   const user = await getUserStats(sub.address);
+  if (!user.orders) return; // Parasite didn't answer: keep what we remember, and look again next time
   const prev = (sub.lastOrderState as OrderStateMap | null) ?? {};
   const next: OrderStateMap = {};
   const now = Date.now();
 
   for (const order of user.orders) {
+    // An order that's already fulfilled the first time we see it isn't news: a
+    // new watch must not announce a wallet's whole rental history.
     const mem: OrderMemory =
-      prev[order.id] ?? { progress: order.progressPercent, zeroSince: null, alertedStuck: false, alertedFulfilled: false };
+      prev[order.id] ?? { progress: order.progressPercent, zeroSince: null, alertedStuck: false, alertedFulfilled: order.status === "fulfilled" };
 
     // fulfilled celebration
     if (order.status === "fulfilled" && !mem.alertedFulfilled) {
@@ -54,7 +57,7 @@ async function checkOne(store: Store, sub: WatchSubscription): Promise<void> {
     }
 
     // stuck-at-zero watchdog
-    if (order.status === "active" && order.progressPercent === 0) {
+    if ((order.status === "active" || order.status === "pending") && order.progressPercent === 0) {
       mem.zeroSince = mem.zeroSince ?? now;
       if (!mem.alertedStuck && now - mem.zeroSince > STUCK_MS) {
         bus.emitWatchAlert({

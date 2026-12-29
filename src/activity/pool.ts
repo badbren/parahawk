@@ -26,7 +26,7 @@ export interface PoolHeadline {
   cadosWon: number;
   blocksFound: number;
   blocksParticipated: number;
-  /** Lifetime Refinery rental orders (Parasite's count), and how many are running now. */
+  /** Refinery rentals ever paid for, and how many are running now. */
   refineryOrders: number;
   activeOrders: number;
   /** "Your cut if the pot cracked right now", as on the wallet page: this block's work only. Only means something when `status` is "ok". */
@@ -49,7 +49,7 @@ export async function getPoolHeadline(address: string, now = Date.now()): Promis
   const [o, u, rounds] = await Promise.all([getOverview(), getUserStats(address), minerOrNull(address)]);
   const pm = potMathFromOverview(o);
   const odo = computeOdometer(u.totalWorkDiff, u.bestDifficulty, o.pool.networkDifficulty);
-  const st = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: o.pool.btcPriceUsd, orders: u.orders });
+  const st = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: o.pool.btcPriceUsd, orders: u.orders ?? [] });
   const badges = u.badges ?? {};
 
   const v: PoolHeadline = {
@@ -62,8 +62,8 @@ export async function getPoolHeadline(address: string, now = Date.now()): Promis
     cadosWon: u.cadosWon ?? 0,
     blocksFound: u.blocksFound ?? 0,
     blocksParticipated: u.blocksParticipated ?? 0,
-    refineryOrders: u.refineryOrderCount ?? u.orders.length,
-    activeOrders: u.orders.filter((x) => x.status === "active").length,
+    refineryOrders: u.refineryOrderCount ?? 0,
+    activeOrders: (u.orders ?? []).filter((x) => x.status === "active").length,
     stake: { sats: st.stakeSats, usd: st.stakeUsd, pct: st.roundPct, status: st.status },
     rentalStake: st.rentalRoundPhd > 0 ? { sats: st.rentalStakeSats, usd: st.rentalStakeUsd } : null,
     parasiteBadges: BADGE_DEFS

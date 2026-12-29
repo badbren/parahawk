@@ -26,6 +26,7 @@ import {
   type RoundSort,
   type RoundWork,
 } from "../data/parasite.js";
+import { keep } from "../data/cache.js";
 import type { PoolStats } from "../data/types.js";
 import { finishedRounds, type RoundsSnapshot } from "./pool-blocks.js";
 
@@ -203,36 +204,6 @@ export function allTimeStanding(all: AllTime, address: string, me: MinerRounds):
 const LIVE_TTL_MS = 60_000;
 /** A found block's work is final. It's still re-read now and then, so a miner who goes private drops off. */
 const FOUND_TTL_MS = 60 * 60_000;
-
-/**
- * Keeps one value per key for `ttlMs`. Whoever asks while it loads shares that
- * load, and a reload that fails keeps the last value for the same key.
- */
-function keep<K, V>(load: (key: K) => Promise<V>, ttlMs: number, now: () => number, max = 500): (key: K) => Promise<V> {
-  const kept = new Map<K, { v: V; at: number }>();
-  const loading = new Map<K, Promise<V>>();
-  return async (key) => {
-    const hit = kept.get(key);
-    if (hit && now() - hit.at < ttlMs) return hit.v;
-    let p = loading.get(key);
-    if (!p) {
-      p = load(key)
-        .then((v) => {
-          if (kept.size >= max) kept.clear();
-          kept.set(key, { v, at: now() });
-          return v;
-        })
-        .finally(() => loading.delete(key));
-      loading.set(key, p);
-    }
-    try {
-      return await p;
-    } catch (err) {
-      if (hit) return hit.v;
-      throw err;
-    }
-  };
-}
 
 /** Parasite is still adding up a block it just found. */
 class StillCounting extends Error {}
