@@ -24,6 +24,7 @@ import {
   allTimeStanding,
   liveStanding,
   maskAddress,
+  minerOrNull,
   minerRanks,
   type AllTime,
   type Board,
@@ -34,7 +35,7 @@ import {
 } from "../services/miner-ranks.js";
 import { getAddressResolver, type AddressResolver } from "../services/winners.js";
 import { walletCell, walletNames, type WalletNames } from "./addr.js";
-import { esc, fmtDiff, fmtInt } from "./format.js";
+import { esc, fmtInt, fmtWork as work } from "./format.js";
 
 /** Rows the page itself carries, per board. */
 export const TOP = 100;
@@ -88,12 +89,6 @@ export function shownAddresses(v: BoardsView): string[] {
 }
 
 // ── Numbers (all return HTML) ────────────────────────────────────────────────
-
-/** Work and difficulty down to a home miner's first shares; fmtDiff stops at G. */
-function work(d: number): string {
-  if (d >= 1e9) return fmtDiff(d);
-  return d >= 1e6 ? `${(d / 1e6).toFixed(2)}M` : fmtInt(d);
-}
 
 function share(part: number, whole: number): string {
   if (!(whole > 0)) return "—";
@@ -309,10 +304,7 @@ export async function renderYou(who: Who, ranks: MinerRanks = minerRanks): Promi
   if ("typo" in who) return form(true, who.typo);
   const [view, rounds] = await Promise.all([
     ranks.live().then((live) => loadBoards(live, ranks)),
-    ranks.miner(who.address).catch((err: Error) => {
-      console.error("[miner board] one miner's rounds failed:", err.message);
-      return null;
-    }),
+    minerOrNull(who.address, ranks),
   ]);
   return youStrip(who.address, rounds, view);
 }

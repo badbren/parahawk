@@ -14,6 +14,12 @@ export function fmtDiff(d: number): string {
   return d.toFixed(0);
 }
 
+/** Work and difficulty down to a home miner's first shares; fmtDiff stops at G. */
+export function fmtWork(d: number): string {
+  if (d >= 1e9) return fmtDiff(d);
+  return d >= 1e6 ? `${(d / 1e6).toFixed(2)}M` : fmtInt(d);
+}
+
 export function fmtSats(n: number): string {
   return `${Math.round(n).toLocaleString("en-US")} sats`;
 }

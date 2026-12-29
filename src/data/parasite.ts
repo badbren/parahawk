@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { Cached, HttpError, fetchJson } from "./cache.js";
+import { canonicalAddress } from "../profile/rules.js";
 import type {
   PoolStats,
   UserStats,
@@ -465,11 +466,16 @@ export interface MinerRounds {
   finished: Array<{ height: number; workDiff: number }>;
 }
 
+/** Pages show a miner's rounds next to other things, so a slow answer isn't waited for as long as usual. */
+const MINER_ROUNDS_WAIT_MS = 5_000;
+
 /** One miner's own rounds, by full address. "private" when they've hidden their account on Parasite. */
 export async function getMinerRounds(address: string): Promise<MinerRounds | "private"> {
   try {
+    // In capitals (as QR codes have it), Parasite takes a bc1 address for someone who never mined.
     const r = await fetchJson<{ current_round?: MinerRoundRow | null; history?: MinerRoundRow[] }>(
-      `${base()}/api/user/${encodeURIComponent(address)}/rounds?limit=100`,
+      `${base()}/api/user/${encodeURIComponent(canonicalAddress(address))}/rounds?limit=100`,
+      MINER_ROUNDS_WAIT_MS,
     );
     const c = r.current_round;
     return {

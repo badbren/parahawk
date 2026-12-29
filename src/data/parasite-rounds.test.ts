@@ -41,6 +41,12 @@ describe("getMinerRounds", () => {
     });
   });
 
+  it("asks for a bc1 address in lower case: Parasite says anyone in capitals never mined", async () => {
+    const fetch = answer(200, { current_round: null, history: [] });
+    await getMinerRounds("BC1QEXAMPLE");
+    expect(fetch.mock.calls[0]![0]).toContain("/api/user/bc1qexample/rounds");
+  });
+
   it("has no live round for someone who hasn't worked on this block", async () => {
     answer(200, { current_round: null, history: [] });
     expect(await getMinerRounds("bc1qexample")).toEqual({ current: null, finished: [] });

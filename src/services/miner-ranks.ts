@@ -315,3 +315,11 @@ export function createMinerRanks(deps: MinerRanksDeps = {}): MinerRanks {
 
 /** The process's own, so every page and request shares its lists. */
 export const minerRanks: MinerRanks = createMinerRanks();
+
+/** One miner's work, block by block, for a page with more on it than this: null when Parasite won't say. */
+export function minerOrNull(address: string, ranks: MinerRanks = minerRanks): Promise<MinerRounds | "private" | null> {
+  return ranks.miner(address).catch((err: Error) => {
+    console.error("[miner ranks] one miner's rounds failed:", err.message);
+    return null;
+  });
+}

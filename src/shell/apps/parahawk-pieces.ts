@@ -24,7 +24,8 @@ export interface PoolHeadline {
   bestDiffBlockPercent: number;
   refineryOrders: number;
   activeOrders: number;
-  stake: { sats: number; usd: number; pct: number; assumedFull: boolean };
+  /** Only this block's work counts. The numbers only mean something when `status` is "ok". */
+  stake: { sats: number; usd: number; pct: number; status: "ok" | "private" | "unknown" };
   rentalStake: { sats: number; usd: number } | null;
   parasiteBadges: Array<{ key: string; emoji: string; name: string; count: number }>;
 }
@@ -100,6 +101,16 @@ export function badgeCard(b: BadgeView): HTMLElement {
       ...status));
 }
 
+/** "If the pot cracked now", from this block's work alone. */
+function stakeTile(s: PoolHeadline["stake"], whose: "your" | "their"): HTMLElement {
+  const label = "If the pot cracked now";
+  if (s.status === "private") return tile(label, "hidden", "private on Parasite", `Parasite keeps ${whose} work on this block private.`);
+  if (s.status === "unknown") return tile(label, "–", "Parasite's numbers aren't in right now");
+  const why = `Counts only ${whose} work on this block. Blocks already found are left out.`;
+  if (!(s.pct > 0)) return tile(label, "0 sats", "no work on this block yet", why);
+  return tile(label, `~${int(s.sats)} sats`, [usd(s.usd) && `≈ ${usd(s.usd)}`, `${pct(s.pct)} of this block's work`].filter(Boolean).join(" · "), why);
+}
+
 /**
  * The wallet page's headline numbers as four tiles, then the wallet's Parasite
  * badges. `whose` words the first tile ("your" / "their"); `rentalsNote` says
@@ -107,12 +118,8 @@ export function badgeCard(b: BadgeView): HTMLElement {
  */
 export function poolTiles(p: PoolHeadline, whose: "your" | "their", rentalsNote: string): HTMLElement[] {
   const out: HTMLElement[] = [];
-  const stakeNote = [usd(p.stake.usd) && `≈ ${usd(p.stake.usd)}`, `${pct(p.stake.pct)} of this round's work`].filter(Boolean).join(" · ");
   out.push(h("div", { class: "ph-phk-tiles" },
-    tile("If the pot cracked now", `~${int(p.stake.sats)} sats`, stakeNote,
-      p.stake.assumedFull
-        ? `Counts ${whose} all-time work as this round's — spot on if mining started at or after the last block, high if it also ran in earlier rounds.`
-        : `Measured from the growth in ${whose} work since the last block.`),
+    stakeTile(p.stake, whose),
     tile("Hashrate", hashrate(p.hashratePhs), p.activeOrders > 0 ? `${p.activeOrders} rental${p.activeOrders === 1 ? "" : "s"} running` : p.hashratePhs > 0 ? "live" : "not mining right now"),
     tile("Best share", fmtDifficulty(p.bestDifficulty), p.bestDifficulty > 0 ? `${pct(p.bestDiffBlockPercent)} of a block` : "no shares yet"),
     tile("Rentals", int(p.refineryOrders), rentalsNote)));

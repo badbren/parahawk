@@ -1,90 +1,98 @@
 import { stakeValue } from "../math/potmath.js";
 import { PHD_TO_DIFF } from "../math/constants.js";
+import type { MinerRounds } from "../data/parasite.js";
 import type { RefineryOrder } from "../data/types.js";
-import type { AddressSnapshot } from "../db/types.js";
 
 /**
  * A wallet's stake in the CURRENT pot — "your cut if the pot cracked right now"
  * on the wallet page (src/web/pages/address.ts), and the same number in the
  * Profile's Parahawk section. Pure: the caller fetches the inputs.
  *
- * Stake = (your work this round / pool work this round) × pot. Parasite exposes
- * no per-wallet round work — but total_diff is this wallet's LIFETIME
- * cumulative work (a monotonic counter stored in every snapshot), so
- * work-this-round = current total_diff − total_diff at the last block. The
- * delta of two total_diff readings is EXACT work done between them. Each
- * tracked wallet is baselined at round start; accurate for wallets tracked
- * since the last block, a floor for ones only just being watched.
+ * When the pool finds this block it pays everyone who worked on THIS block, so
+ *
+ *   stake = (your work on this block / the pool's work on this block) × pot
+ *
+ * "This block" is everything since the pool's last find. Both halves are
+ * Parasite's own per-block records. Work on blocks already found never counts
+ * (owner, 2026-12-28).
+ *
+ * The lifetime counter (total_diff) can't stand in for it. It lumps every block
+ * together, and it runs about 10% above the per-block records even for wallets
+ * that have only ever worked on one, so it doesn't measure against the pool's
+ * total. When a wallet's work on this block can't be had, it gets no number.
  */
 export interface RoundStakeInput {
-  now: number;
-  /** Hours since the pool's last block (overview potAge.hours). */
-  potAgeHours: number;
-  /** The pool's total round work W, in T (potMath W). */
+  /** The wallet's work, block by block (minerOrNull); null when Parasite didn't answer. */
+  rounds: MinerRounds | "private" | null;
+  /** The pool's work on this block so far W, in T (potMath W). */
   potW: number;
+  /** Bitcoin blocks since the pool's last find (overview potAge.blocks). */
+  potBlocks: number;
   btcUsd: number;
-  /** This wallet's lifetime work (total_diff), in difficulty units. */
-  totalWorkDiff: number;
   orders: ReadonlyArray<Pick<RefineryOrder, "status" | "deliveredPhd" | "requestedPhd" | "progressPercent">>;
-  snapshots: ReadonlyArray<Pick<AddressSnapshot, "ts" | "totalWork">>;
 }
 
 export interface RoundStake {
-  /** The pool's total round work, in difficulty units. */
+  /**
+   * "ok": the numbers below are this wallet's. "private": it's hidden on
+   * Parasite. "unknown": Parasite didn't answer, or hasn't caught up with a
+   * block it just found. Without "ok" the numbers are zeros that mean nothing.
+   */
+  status: "ok" | "private" | "unknown";
+  /** The pool's work on this block, in difficulty units. */
   wDiff: number;
+  /** This wallet's work on this block, in difficulty units. */
   roundWorkDiff: number;
-  roundPhd: number;
-  /** This wallet's share of the round's work, in percent. */
+  /** That work's share of the pool's, in percent. */
   roundPct: number;
-  /** True when all-time work stands in for this round's (no round-start baseline). */
-  assumedFull: boolean;
   stakeSats: number;
   stakeUsd: number;
-  /** Delivered work on ACTIVE Refinery orders, and the stake it alone is worth. */
+  /** What's left out: this wallet's work on blocks already found, in difficulty units. */
+  earlierWorkDiff: number;
+  /** Rented work on this block (ACTIVE Refinery orders), and the stake it alone is worth. */
   rentalRoundPhd: number;
   rentalStakeSats: number;
   rentalStakeUsd: number;
 }
 
-export function roundStake(i: RoundStakeInput): RoundStake {
-  const lastBlockMs = i.now - i.potAgeHours * 3_600_000;
-  const roundMs = Math.max(1, i.now - lastBlockMs);
-  const wDiff = i.potW * 1e12; // pool's total round work, in difficulty units
-  const inRound = i.snapshots
-    .filter((s) => s.ts >= lastBlockMs && s.totalWork > 0)
-    .sort((a, b) => a.ts - b.ts);
-  const baseline = inRound[0] ?? null;
-  // A baseline only helps if we captured it NEAR round start; otherwise it just
-  // marks when we began watching (mid-round) and would undercount badly.
-  const nearStart = baseline !== null && baseline.ts - lastBlockMs < 0.2 * roundMs;
-  let roundWorkDiff: number;
-  let assumedFull: boolean;
-  if (nearStart && i.totalWorkDiff >= baseline!.totalWork) {
-    // Exact: growth in total_diff since a round-start baseline.
-    roundWorkDiff = Math.max(0, i.totalWorkDiff - baseline!.totalWork);
-    assumedFull = false;
-  } else {
-    // No round-start baseline — treat this wallet's ALL-TIME work as this round's.
-    // Exact for anyone who started at/after the last block (most renters + new
-    // miners); an over-estimate for miners who ran in earlier rounds too. Capped
-    // at the pool's total round work as a sanity bound.
-    roundWorkDiff = Math.min(i.totalWorkDiff, wDiff);
-    assumedFull = true;
-  }
-  const roundG = roundWorkDiff / 1e9;
-  const roundPhd = roundWorkDiff / PHD_TO_DIFF;
-  const roundPct = wDiff > 0 ? (roundWorkDiff / wDiff) * 100 : 0;
-  const stakeSats = stakeValue(roundG, i.potW);
-  const stakeUsd = i.btcUsd > 0 ? (stakeSats / 1e8) * i.btcUsd : 0;
+/** Our own count of Bitcoin blocks can be a little old; two hours' worth is let through. */
+const BLOCKS_SLACK = 12;
 
-  // Rental-based estimate: delivered work on this wallet's ACTIVE Refinery orders
-  // (running now = this round). A data-grounded figure for renters that works
-  // even before a total_diff baseline exists.
-  const rentalRoundPhd = i.orders
+export function roundStake(i: RoundStakeInput): RoundStake {
+  const wDiff = i.potW * 1e12;
+  const rounds = i.rounds === "private" ? null : i.rounds;
+  const live = rounds?.current ?? null;
+
+  // Right after a find the pool's total starts over, and a miner's own numbers
+  // may still be the last block's for a while. Held against the new total they'd
+  // read as a huge cut, so numbers that can't be this block's aren't used: more
+  // work than the whole pool, or more Bitcoin blocks than have gone by.
+  const leftover = live !== null && (live.workDiff > wDiff || live.blocks > i.potBlocks + BLOCKS_SLACK);
+
+  const status = i.rounds === "private" ? "private" : rounds === null || leftover ? "unknown" : "ok";
+  const roundWorkDiff = status === "ok" ? (live?.workDiff ?? 0) : 0;
+
+  // Rentals running now. One that was already running at the last find did part
+  // of its work for that block, so it counts for no more than the wallet's whole.
+  const rentedPhd = i.orders
     .filter((ord) => ord.status === "active")
     .reduce((s, ord) => s + (ord.deliveredPhd ?? (ord.requestedPhd * ord.progressPercent) / 100), 0);
-  const rentalStakeSats = stakeValue((rentalRoundPhd * PHD_TO_DIFF) / 1e9, i.potW);
-  const rentalStakeUsd = i.btcUsd > 0 ? (rentalStakeSats / 1e8) * i.btcUsd : 0;
+  const rentalRoundPhd = Math.min(rentedPhd, roundWorkDiff / PHD_TO_DIFF);
 
-  return { wDiff, roundWorkDiff, roundPhd, roundPct, assumedFull, stakeSats, stakeUsd, rentalRoundPhd, rentalStakeSats, rentalStakeUsd };
+  const toUsd = (sats: number) => (i.btcUsd > 0 ? (sats / 1e8) * i.btcUsd : 0);
+  const stakeSats = stakeValue(roundWorkDiff / 1e9, i.potW);
+  const rentalStakeSats = stakeValue((rentalRoundPhd * PHD_TO_DIFF) / 1e9, i.potW);
+
+  return {
+    status,
+    wDiff,
+    roundWorkDiff,
+    roundPct: wDiff > 0 ? (roundWorkDiff / wDiff) * 100 : 0,
+    stakeSats,
+    stakeUsd: toUsd(stakeSats),
+    earlierWorkDiff: (rounds?.finished ?? []).reduce((s, r) => s + r.workDiff, 0),
+    rentalRoundPhd,
+    rentalStakeSats,
+    rentalStakeUsd: toUsd(rentalStakeSats),
+  };
 }

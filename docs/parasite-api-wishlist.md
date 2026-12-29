@@ -12,8 +12,9 @@ Several are just "fix a mislabeled field" or "raise a limit" — cheap wins.
 **1. Per-wallet work in the current round (shares/work since the last block).**
 ✅ *It exists (found 2026-12-28):* `/api/rounds/current?type=work&limit=999` lists it per
 miner, `/api/user/<addr>/rounds` gives one miner's work and exact rank per round, and
-`/api/rounds/<height>` has past rounds. The Overview leaderboard uses all three. Still
-missing: anything past the top 999 in a list. The original ask, for the record:
+`/api/rounds/<height>` has past rounds. The Overview leaderboard uses all three, and "your
+cut" uses the second, so it counts this round only. Still missing: anything past the top
+999 in a list. The original ask, for the record:
 
 This is the #1 ask. There's no way to get a miner's *round* contribution — the
 `round=current` difficulty leaderboard returns their best-ever share, not their
@@ -94,7 +95,9 @@ dispensary transfer.
 all 404, and leaderboards cap at ~999 masked rows.
 → *Ideal:* a paginated list (even masked) with the fields above would help a lot.
 
-**11. Historical `total_diff` (or a round-start snapshot).** `total_diff` is a
+**11. Historical `total_diff` (or a round-start snapshot).** *(No longer needed for "your
+cut": see 1. Worth knowing: `total_diff` runs about 10% above the per-round work even for
+wallets with a single round, so the two don't mix.)* `total_diff` is a
 great monotonic lifetime-work counter, but only the current value is available —
 so we can't reconstruct a wallet's work as of the last block for a round already
 in progress.

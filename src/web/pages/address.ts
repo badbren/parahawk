@@ -6,7 +6,8 @@ import { computeOdometer } from "../../math/work.js";
 import { oddsForWork } from "../../math/odds.js";
 import { potMathFromOverview } from "../../services/potmath.js";
 import { getBravocadoFloor } from "../../services/bravocado.js";
-import { roundStake } from "../../services/round-stake.js";
+import { minerOrNull } from "../../services/miner-ranks.js";
+import { roundStake, type RoundStake } from "../../services/round-stake.js";
 import { BADGE_DEFS } from "../../data/badges.js";
 import { profilePath, walletNames } from "../addr.js";
 import {
@@ -17,6 +18,7 @@ import {
   fmtInt,
   fmtUsd,
   fmtSats,
+  fmtWork,
   jsonForScript,
   esc,
 } from "../format.js";
@@ -55,6 +57,37 @@ function orderRows(
     .join("");
 }
 
+/**
+ * "Your cut if the pot cracked right now", from this wallet's work on the block
+ * being mined now and nothing earlier (services/round-stake.ts). `lastFound` is
+ * the height of the pool's last found block, 0 when unknown.
+ */
+export function stakeSection(st: RoundStake, lastFound: number): string {
+  const share = st.roundPct > 0 && st.roundPct < 0.01 ? "&lt;0.01%" : `${st.roundPct.toFixed(2)}%`;
+  const usd = (n: number, size: number) => (n > 0 ? ` <span class="dim" style="font-size:${size}px">≈ ${fmtUsd(n)}</span>` : "");
+  const [value, sub] =
+    st.status === "private"
+      ? [`<span class="dim">hidden</span>`, `this wallet is private on Parasite, so its work on this block isn't public. If it's yours, put the number from your parasite.space dashboard into the <a href="/potmath#calc">calculator</a>.`]
+      : st.status === "unknown"
+        ? [`<span class="dim">–</span>`, "Parasite's numbers for this wallet aren't in right now. Try again in a minute."]
+        : st.roundWorkDiff > 0
+          ? [`~${fmtInt(st.stakeSats)} sats${usd(st.stakeUsd, 20)}`, `your work on this block, <strong>${fmtWork(st.roundWorkDiff)}</strong>, is <strong>${share}</strong> of everyone's (${fmtDiff(st.wDiff)}), so that's your share of the pot.`]
+          : ["0 sats", "no work on this block yet."];
+  const note = st.status !== "ok" ? "" : `
+<p class="muted-note">Counts only work done after the pool's last block${lastFound > 0 ? `, <strong>#${fmtInt(lastFound)}</strong>` : ""}.${
+    st.earlierWorkDiff > 0 ? ` The <strong>${fmtWork(st.earlierWorkDiff)}</strong> this wallet did before that is left out.` : ""
+  }</p>`;
+  const rental = !(st.rentalRoundPhd > 0) ? "" : `
+<div class="card" style="margin-top:12px"><div class="k">🏭 Rental-based estimate <span class="dim">· from your active orders</span></div><div class="v">~${fmtInt(st.rentalStakeSats)} sats${usd(st.rentalStakeUsd, 18)}</div><div class="sub">the part of your cut that comes from <strong>${fmtPhd(st.rentalRoundPhd)}</strong> of rented work on this block, without your own rigs.</div></div>`;
+  return `
+<h2>Your stake in this pot <span class="dim" style="font-size:13px">· this block only</span></h2>
+<div class="card" style="border-color:#33501f;background:#0d1408">
+  <div class="k green">💰 Your cut if the pot cracked right now</div>
+  <div class="v green">${value}</div>
+  <div class="sub">${sub}</div>
+</div>${note}${rental}`;
+}
+
 export async function renderAddress(addressRaw: string): Promise<string> {
   const address = addressRaw.trim();
   if (!isBc1(address)) {
@@ -65,9 +98,10 @@ export async function renderAddress(addressRaw: string): Promise<string> {
     });
   }
 
-  const [o, u, hits, snaps, floor, names] = await Promise.all([
+  const [o, u, rounds, hits, snaps, floor, names] = await Promise.all([
     getOverview(),
     getUserStats(address),
+    minerOrNull(address),
     getStore().getHitsForAddress(address, 25).catch(() => []),
     getStore().getAddressSnapshots(address, 500).catch(() => [] as AddressSnapshot[]),
     getBravocadoFloor().catch(() => null),
@@ -108,13 +142,9 @@ export async function renderAddress(addressRaw: string): Promise<string> {
       ? `≈ ${cadoValueBtc.toFixed(4)} BTC${cadoValueUsd > 0 ? ` (~${fmtUsd(cadoValueUsd)})` : ""} at ${floor.floorBtc} BTC floor`
       : "10T+ shares that earned a Bravocado";
 
-  // Your stake in the CURRENT pot, and the same from active rentals alone — the
-  // math (and why it's measured this way) lives in services/round-stake.ts, which
-  // the Profile's Parahawk section shares.
-  const { wDiff, roundPhd, roundPct, assumedFull, stakeSats, stakeUsd, rentalRoundPhd, rentalStakeSats, rentalStakeUsd } = roundStake({
-    now: Date.now(), potAgeHours: o.potAge.hours, potW: pm.W, btcUsd: btc,
-    totalWorkDiff: u.totalWorkDiff, orders: u.orders, snapshots: snaps,
-  });
+  // Your stake in the CURRENT pot. The math lives in services/round-stake.ts,
+  // which the Profile's Parahawk section shares.
+  const stake = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: btc, orders: u.orders });
   const luck = odo.luckRatio >= 1.1 ? "🍀 luckier than expected" : odo.luckRatio <= 0.9 ? "🥲 below expectation" : "≈ on expectation";
   const luckClass = odo.luckRatio >= 1.1 ? "green" : odo.luckRatio <= 0.9 ? "red" : "amber";
 
@@ -222,20 +252,7 @@ export async function renderAddress(addressRaw: string): Promise<string> {
   <div class="card"><div class="k">Luck</div><div class="v ${luckClass}">${odo.luckRatio.toFixed(2)}×</div><div class="sub">${luck}</div></div>
 </div>
 
-<h2>Your stake in this pot <span class="dim" style="font-size:13px">· estimated cut this round</span></h2>
-<div class="card" style="border-color:#33501f;background:#0d1408">
-  <div class="k green">💰 Your cut if the pot cracked right now</div>
-  <div class="v green">~${fmtInt(stakeSats)} sats${stakeUsd > 0 ? ` <span class="dim" style="font-size:20px">≈ ${fmtUsd(stakeUsd)}</span>` : ""}</div>
-  <div class="sub">${assumedFull
-      ? `your total work <strong>${fmtDiff(u.totalWorkDiff)}</strong> = ~<strong>${roundPct.toFixed(2)}%</strong> of the pool's round work (${fmtDiff(wDiff)}) × the pot.`
-      : `your work grew <strong>${fmtPhd(roundPhd)}</strong> since the last block = ~<strong>${roundPct.toFixed(2)}%</strong> of the pool's round work × the pot.`}</div>
-</div>
-${assumedFull
-      ? `<p class="muted-note">ℹ️ Parasite doesn't publish per-wallet round work, so this counts your <strong>all-time</strong> work as this round's — <strong>spot-on if you started mining at or after the last block</strong> (as most renters &amp; new miners do), but an <strong>over-estimate if you were also mining in earlier rounds</strong>. Once Parahawk has a snapshot of your work from a block onward, it switches to measuring only this round, exactly.</p>`
-      : `<p class="muted-note">Measured exactly from the growth in your lifetime work (<code>total_diff</code>) since the last block. <a href="/potmath">what's a pot's depth? →</a></p>`}
-${rentalRoundPhd > 0
-      ? `<div class="card" style="margin-top:12px"><div class="k">🏭 Rental-based estimate <span class="dim">· from your active orders</span></div><div class="v">~${fmtInt(rentalStakeSats)} sats${rentalStakeUsd > 0 ? ` <span class="dim" style="font-size:18px">≈ ${fmtUsd(rentalStakeUsd)}</span>` : ""}</div><div class="sub">from <strong>${fmtPhd(rentalRoundPhd)}</strong> delivered on your active Refinery orders this round — works without a baseline, but counts only rented work (not organic hashing).</div></div>`
-      : ""}
+${stakeSection(stake, pm.lastBlockFoundHeight)}
 
 ${blocksSection}
 

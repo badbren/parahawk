@@ -9,12 +9,11 @@
  */
 import { getUserStats } from "../data/parasite.js";
 import { BADGE_DEFS } from "../data/badges.js";
-import { getStore } from "../db/index.js";
-import type { AddressSnapshot } from "../db/types.js";
 import { computeOdometer } from "../math/work.js";
+import { minerOrNull } from "../services/miner-ranks.js";
 import { getOverview } from "../services/overview.js";
 import { potMathFromOverview } from "../services/potmath.js";
-import { roundStake } from "../services/round-stake.js";
+import { roundStake, type RoundStake } from "../services/round-stake.js";
 
 export interface PoolHeadline {
   address: string;
@@ -30,8 +29,8 @@ export interface PoolHeadline {
   /** Lifetime Refinery rental orders (Parasite's count), and how many are running now. */
   refineryOrders: number;
   activeOrders: number;
-  /** "Your cut if the pot cracked right now", as on the wallet page. */
-  stake: { sats: number; usd: number; pct: number; assumedFull: boolean };
+  /** "Your cut if the pot cracked right now", as on the wallet page: this block's work only. Only means something when `status` is "ok". */
+  stake: { sats: number; usd: number; pct: number; status: RoundStake["status"] };
   /** The same, from active rentals alone — null when there are none. */
   rentalStake: { sats: number; usd: number } | null;
   /** Parasite badges this wallet has earned. */
@@ -47,17 +46,10 @@ export async function getPoolHeadline(address: string, now = Date.now()): Promis
   const hit = cache.get(address);
   if (hit && now - hit.at < CACHE_MS) return hit.v;
 
-  const [o, u, snaps] = await Promise.all([
-    getOverview(),
-    getUserStats(address),
-    getStore().getAddressSnapshots(address, 500).catch(() => [] as AddressSnapshot[]),
-  ]);
+  const [o, u, rounds] = await Promise.all([getOverview(), getUserStats(address), minerOrNull(address)]);
   const pm = potMathFromOverview(o);
   const odo = computeOdometer(u.totalWorkDiff, u.bestDifficulty, o.pool.networkDifficulty);
-  const st = roundStake({
-    now, potAgeHours: o.potAge.hours, potW: pm.W, btcUsd: o.pool.btcPriceUsd,
-    totalWorkDiff: u.totalWorkDiff, orders: u.orders, snapshots: snaps,
-  });
+  const st = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: o.pool.btcPriceUsd, orders: u.orders });
   const badges = u.badges ?? {};
 
   const v: PoolHeadline = {
@@ -72,7 +64,7 @@ export async function getPoolHeadline(address: string, now = Date.now()): Promis
     blocksParticipated: u.blocksParticipated ?? 0,
     refineryOrders: u.refineryOrderCount ?? u.orders.length,
     activeOrders: u.orders.filter((x) => x.status === "active").length,
-    stake: { sats: st.stakeSats, usd: st.stakeUsd, pct: st.roundPct, assumedFull: st.assumedFull },
+    stake: { sats: st.stakeSats, usd: st.stakeUsd, pct: st.roundPct, status: st.status },
     rentalStake: st.rentalRoundPhd > 0 ? { sats: st.rentalStakeSats, usd: st.rentalStakeUsd } : null,
     parasiteBadges: BADGE_DEFS
       .filter((b) => (badges[b.key] ?? 0) > 0)
