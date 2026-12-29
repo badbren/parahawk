@@ -419,8 +419,12 @@ export class SupabaseProfileStore implements ProfileStore {
     const spellings = SupabaseProfileStore.spellings(addresses);
     const out = new Map<string, ProfileRecord>();
     const all = [...spellings.keys()];
+    // All at once: a leaderboard asks for hundreds of wallets, and a page only waits so long for names.
+    const reads = [];
     for (let i = 0; i < all.length; i += LOOKUP_SLICE) {
-      const { data, error } = await this.db.from("site_profiles").select(COLS).in("address", all.slice(i, i + LOOKUP_SLICE));
+      reads.push(this.db.from("site_profiles").select(COLS).in("address", all.slice(i, i + LOOKUP_SLICE)));
+    }
+    for (const { data, error } of await Promise.all(reads)) {
       if (error) throw new ProfileStoreError("site_profiles refs", error);
       for (const r of (data ?? []) as ProfileRow[]) {
         const rec = fromRow(r);

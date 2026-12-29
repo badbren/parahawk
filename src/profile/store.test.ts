@@ -179,6 +179,36 @@ describe("privacy", () => {
   });
 });
 
+describe("a leaderboard's worth of names (Supabase)", () => {
+  const wallets = Array.from({ length: 360 }, (_, i) => `bc1qwallet${String(i).padStart(4, "0")}`);
+  /** Answers like the real one, a moment later, and counts how many lookups were open at once. */
+  function db(fail = false) {
+    const seen = { lookups: 0, most: 0 };
+    let open = 0;
+    const answer = async (part: string[]) => {
+      seen.lookups++;
+      seen.most = Math.max(seen.most, ++open);
+      await new Promise((r) => setTimeout(r, 5));
+      open--;
+      return fail && part.includes(wallets[200]!) ? { data: null, error: { message: "too busy" } } : { data: part.map((address) => ({ address, uid: address, display_name: `name of ${address}` })), error: null };
+    };
+    return { seen, client: { from: () => ({ select: () => ({ in: (_: string, part: string[]) => answer(part) }) }) } as unknown as SupabaseClient };
+  }
+
+  it("asks for them all at the same time, and finds every one", async () => {
+    const { seen, client } = db();
+    const refs = await new SupabaseProfileStore(client).refsFor(wallets);
+    expect(refs.size).toBe(360);
+    expect(refs.get(wallets[359]!)?.displayName).toBe(`name of ${wallets[359]}`);
+    expect(seen.lookups).toBeGreaterThan(1);
+    expect(seen.most).toBe(seen.lookups);
+  });
+
+  it("doesn't pass off part of them as everyone when one lookup fails", async () => {
+    await expect(new SupabaseProfileStore(db(true).client).refsFor(wallets)).rejects.toThrow();
+  });
+});
+
 describe("pictures", () => {
   it("stores one per profile, versioned by its content", async () => {
     const s = new MemoryProfileStore();

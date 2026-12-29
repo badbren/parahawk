@@ -8,8 +8,8 @@ import { publicNamesFor } from "../profile/names.js";
  */
 export type WalletNames = ReadonlyMap<string, string>;
 
-/** How long a page waits for names before it renders without them (ms). */
-const NAMES_WAIT_MS = 300;
+/** How long a page waits for names before it renders without them (ms). Only a server that has just started needs near this long. */
+const NAMES_WAIT_MS = 1_000;
 
 /** Someone's public profile: the desktop opens /u/<address> in its profile window. */
 export function profilePath(address: string): string {
