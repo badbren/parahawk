@@ -17,7 +17,9 @@ import { roundStake } from "../../services/round-stake.js";
 import { renderAddress, stakeSection } from "./address.js";
 
 const T = 1e12;
-/** 5T on this block (1% of the pool's 500T); the lifetime counter says 13.3T. */
+/** What the lifetime counter says, in T: a little more than the blocks below add up to. 13.3T for the rest. */
+const COUNTER: Record<string, number> = { bc1qnewcomer: 5.2, bc1qretired: 7.3 };
+/** 5T on this block (1% of the pool's 500T). */
 const row = (total_work: number, blocks_participated = 20_489) => ({ rank: 59, blocks_rank: 1184, work_rank: 17, total_participants: 6183, top_diff: 3.68 * T, blocks_participated, total_work });
 const EARLIER = [{ block_height: 958527, total_work: 4 * T, is_winner: true }, { block_height: 958212, total_work: 3 * T }, { block_height: 954873, total_work: 0.05 * T }];
 /** Every block the pool has found, for someone who was there for all of them. */
@@ -45,7 +47,7 @@ function answer(url: string): Response {
   if (p === "/api/pool-stats") return json({ hashrate: 99e15, lastBlockTime: "958527", highestDifficulty: "104T", users: 900, workers: 2000, workSinceLastBlock: 500 * T });
   if (p === "/api/pool-stats/historical") return json([]);
   if (p.startsWith("/api/user/")) return json({ hashrate: 1e15, workers: 1, bestDifficulty: "3.68T", uptime: "9d", workerData: [] });
-  if (p.startsWith("/api/account/")) return json({ account: { total_diff: 13.3 * T, metadata: { block_count: 60_000, badges: { types: /oldtimer|hidden/.test(p) ? BADGES : {} } } } });
+  if (p.startsWith("/api/account/")) return json({ account: { total_diff: (COUNTER[p.split("/").at(-1)!] ?? 13.3) * T, metadata: { block_count: 60_000, badges: { types: /oldtimer|hidden/.test(p) ? BADGES : {} } } } });
   const renter = new URL(url).searchParams.get("address");
   if (p === "/api/refinery/orders") return renter === "bc1qnoanswer" ? json({}, 503) : json(renter === "bc1qoldtimer" ? RENTALS : []);
   if (p === "/api/highest-diff") return json([]);
@@ -73,6 +75,7 @@ describe("your cut", () => {
     expect(text).toContain("~2,125,000 sats ≈ $2,125.00");
     expect(text).toContain("your work on this block, 5.00T , is 1.00% of everyone's (500.00T), so that's your share of the pot.");
     expect(text).toContain("Counts only work done after the pool's last block, #958,527 . The 7.05T this wallet did before that is left out.");
+    expect(text).toContain("Total Work on parasite.space says 13.30T . That counter runs a little high");
     // What their lifetime 13.3T would have made of it.
     expect(text).not.toContain("5,652,500");
   });
@@ -81,6 +84,14 @@ describe("your cut", () => {
     const text = await cut("bc1qnewcomer");
     expect(text).toContain("~2,125,000 sats");
     expect(text).not.toContain("left out");
+  });
+
+  it("says how much of a wallet's total work was done on this block", async () => {
+    const card = async (a: string) => (await renderAddress(a)).split("Lifetime work")[1]!.split('<div class="card">')[0]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    expect(await card("bc1qnewcomer")).toBe("259 PHd 5.20T total work · all of it on this block");
+    expect(await card("bc1qveteran")).toBe("662 PHd 13.30T total work · 41% of it on this block"); // 5T of the 12.05T on record
+    expect(await card("bc1qretired")).toBe("363 PHd 7.30T total work · none of it on this block");
+    for (const a of ["bc1qhidden", "bc1qnoanswer"]) expect(await card(a)).toMatch(/total work$/);
   });
 
   it("is zero for someone who stopped before this block", async () => {
@@ -107,6 +118,14 @@ describe("your cut", () => {
     expect(html).toContain("<strong>12.35M</strong>, is <strong>&lt;0.01%</strong> of everyone's");
     expect(html).toContain("after the pool's last block.</p>");
     expect(html).not.toContain("rentals running now");
+  });
+
+  it("doesn't blame Parasite's counter while a block it just found is still being added up", () => {
+    const current = { workDiff: 0.001 * T, bestDiff: 1, blocks: 2, workRank: 1, diffRank: 1, blocksRank: 1, participants: 900 };
+    const html = (finished: { height: number; workDiff: number; won: boolean }[]) =>
+      stakeSection(roundStake({ rounds: { current, finished }, potW: 0.05, potBlocks: 2, btcUsd: 100_000, orders: [] }), 990_000, 6.08 * T);
+    expect(html([])).not.toContain("parasite.space says"); // their 5.85T on it isn't listed yet
+    expect(html([{ height: 990_000, workDiff: 5.85 * T, won: false }])).toContain("parasite.space says <strong>6.08T</strong>");
   });
 
   it("shows what running rentals alone are worth, when there are any", () => {
@@ -144,6 +163,8 @@ describe("your cut", () => {
     expect((await getPoolHeadline("bc1qretired")).stake).toEqual({ sats: 0, usd: 0, pct: 0, status: "ok" });
     expect((await getPoolHeadline("bc1qhidden")).stake.status).toBe("private");
     expect((await getPoolHeadline("bc1qnoanswer")).stake.status).toBe("unknown");
+    expect((await getPoolHeadline("bc1qnewcomer")).work).toEqual({ totalDiff: 5.2 * T, thisBlock: 1 });
+    expect((await getPoolHeadline("bc1qhidden")).work).toEqual({ totalDiff: 13.3 * T, thisBlock: null });
   });
 });
 

@@ -20,6 +20,13 @@ export function fmtWork(d: number): string {
   return d >= 1e6 ? `${(d / 1e6).toFixed(2)}M` : fmtInt(d);
 }
 
+/** How much of a wallet's total work was done on the block being mined now, from a share of 0 to 1. */
+export function fmtThisBlock(share: number): string {
+  const pct = Math.round(share * 100);
+  const part = share >= 1 ? "all" : share <= 0 ? "none" : pct >= 100 ? "over 99%" : pct < 1 ? "under 1%" : `${pct}%`;
+  return `${part} of it on this block`;
+}
+
 export function fmtSats(n: number): string {
   return `${Math.round(n).toLocaleString("en-US")} sats`;
 }

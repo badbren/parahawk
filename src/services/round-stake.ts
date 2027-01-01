@@ -17,9 +17,17 @@ import type { RefineryOrder } from "../data/types.js";
  * (owner, 2026-12-28).
  *
  * The lifetime counter (total_diff) can't stand in for it. It lumps every block
- * together, and it runs about 10% above the per-block records even for wallets
+ * together, and it runs above the per-block records, by up to 18% for wallets
  * that have only ever worked on one, so it doesn't measure against the pool's
- * total. When a wallet's work on this block can't be had, it gets no number.
+ * total. (The records are the real work: for wallets that only rent, they match
+ * the hash the Refinery delivered.) When a wallet's work on this block can't be
+ * had, it gets no number.
+ *
+ * It is an estimate all the same. Parasite pays by that counter: each account's
+ * total_diff less what it was already paid for, over everyone's (para,
+ * src/subcommand/sync.rs, populate_payouts_for_block). Everyone's isn't
+ * published. Worked out for 158 wallets on 2027-01-01, its way gives the typical
+ * one 2% less than this, and 8 in 10 within 5% of it.
  */
 export interface RoundStakeInput {
   /** The wallet's work, block by block (minerOrNull); null when Parasite didn't answer. */
@@ -53,6 +61,33 @@ export interface RoundStake {
   rentalRoundPhd: number;
   rentalStakeSats: number;
   rentalStakeUsd: number;
+}
+
+/** A wallet's total work, and how much of it was done on the block being mined now. */
+export interface WorkSplit {
+  /** Everything Parasite has counted for the wallet, in difficulty units; null when it didn't say. */
+  totalDiff: number | null;
+  /** The share of it done on this block, 0 to 1; null when that's private or not in yet. */
+  thisBlock: number | null;
+}
+
+/** The counter runs above the per-block records, but not by this much (1.26x at most, over 158 wallets). */
+const COUNTER_GAP_MAX = 1.5;
+
+/**
+ * Splits a wallet's total between this block and the ones already found. The
+ * per-block records say how it splits; `counter` (Parasite's own total, null
+ * when it didn't answer) says how much there is, since that's the total people
+ * see on parasite.space.
+ */
+export function workSplit(counter: number | null, st: Pick<RoundStake, "status" | "roundWorkDiff" | "earlierWorkDiff">): WorkSplit {
+  const recorded = st.roundWorkDiff + st.earlierWorkDiff;
+  if (st.status !== "ok") return { totalDiff: counter, thisBlock: null };
+  const totalDiff = Math.max(counter ?? 0, recorded);
+  // Records far short of the total are missing a block: the pool just found one
+  // and Parasite is still adding it up. Until then its work isn't this block's.
+  const complete = recorded > 0 && totalDiff < recorded * COUNTER_GAP_MAX;
+  return { totalDiff, thisBlock: complete ? st.roundWorkDiff / recorded : null };
 }
 
 /** Our own count of Bitcoin blocks can be a little old; two hours' worth is let through. */

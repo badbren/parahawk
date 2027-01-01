@@ -78,8 +78,10 @@ export interface UserStats {
   hashratePhs: number;
   /** Best difficulty this address has ever submitted. */
   bestDifficulty: number;
-  /** Total accumulated work, in difficulty units. */
+  /** Total accumulated work, in difficulty units. The best share stands in when Parasite didn't answer. */
   totalWorkDiff: number;
+  /** Parasite's own total for the wallet ("Total Work" on parasite.space), or null when it didn't answer. */
+  accountWorkDiff: number | null;
   /** Refinery orders belonging to this address, or null when Parasite didn't answer: not the same as having none. */
   orders: RefineryOrder[] | null;
   /** Number of workers/rigs on this address. */

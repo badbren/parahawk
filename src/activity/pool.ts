@@ -13,7 +13,7 @@ import { computeOdometer } from "../math/work.js";
 import { minerOrNull } from "../services/miner-ranks.js";
 import { getOverview } from "../services/overview.js";
 import { potMathFromOverview } from "../services/potmath.js";
-import { roundStake, type RoundStake } from "../services/round-stake.js";
+import { roundStake, workSplit, type RoundStake, type WorkSplit } from "../services/round-stake.js";
 
 export interface PoolHeadline {
   address: string;
@@ -33,6 +33,8 @@ export interface PoolHeadline {
   stake: { sats: number; usd: number; pct: number; status: RoundStake["status"] };
   /** The same, from active rentals alone — null when there are none. */
   rentalStake: { sats: number; usd: number } | null;
+  /** All the wallet's work, and the share of it done on this block. */
+  work: WorkSplit;
   /** Parasite badges this wallet has earned. */
   parasiteBadges: Array<{ key: string; emoji: string; name: string; count: number }>;
   potAgeHours: number;
@@ -65,6 +67,7 @@ export async function getPoolHeadline(address: string, now = Date.now()): Promis
     refineryOrders: u.refineryOrderCount ?? 0,
     activeOrders: (u.orders ?? []).filter((x) => x.status === "active").length,
     stake: { sats: st.stakeSats, usd: st.stakeUsd, pct: st.roundPct, status: st.status },
+    work: workSplit(u.accountWorkDiff, st),
     rentalStake: st.rentalRoundPhd > 0 ? { sats: st.rentalStakeSats, usd: st.rentalStakeUsd } : null,
     parasiteBadges: BADGE_DEFS
       .filter((b) => (badges[b.key] ?? 0) > 0)

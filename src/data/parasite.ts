@@ -620,7 +620,8 @@ export async function getUserStats(address: string): Promise<UserStats> {
 
   const diffsMax = (diffs ?? []).reduce((m, d) => Math.max(m, Number(d.difficulty ?? 0)), 0);
   const bestDifficulty = Math.max(parseDiffStr(user.bestDifficulty ?? 0), diffsMax);
-  const totalWorkDiff = Number(account.account?.total_diff ?? 0) || diffsMax;
+  const accountWorkDiff = account.account?.total_diff === undefined ? null : Number(account.account.total_diff);
+  const totalWorkDiff = accountWorkDiff || diffsMax;
   const rigs = (user.workerData ?? [])
     .map((w) => ({
       name: String(w.name ?? "?"),
@@ -657,6 +658,7 @@ export async function getUserStats(address: string): Promise<UserStats> {
     hashratePhs: Number(user.hashrate ?? 0) / H_PER_PH,
     bestDifficulty,
     totalWorkDiff,
+    accountWorkDiff,
     orders,
     workers: user.workers,
     rigs,

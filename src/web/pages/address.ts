@@ -7,7 +7,7 @@ import { oddsForWork } from "../../math/odds.js";
 import { potMathFromOverview } from "../../services/potmath.js";
 import { getBravocadoFloor } from "../../services/bravocado.js";
 import { minerOrNull } from "../../services/miner-ranks.js";
-import { roundStake, type RoundStake } from "../../services/round-stake.js";
+import { roundStake, workSplit, type RoundStake } from "../../services/round-stake.js";
 import { BADGE_DEFS } from "../../data/badges.js";
 import { profilePath, walletNames } from "../addr.js";
 import {
@@ -18,6 +18,7 @@ import {
   fmtInt,
   fmtUsd,
   fmtSats,
+  fmtThisBlock,
   fmtWork,
   jsonForScript,
   esc,
@@ -61,9 +62,11 @@ function orderRows(
 /**
  * "Your cut if the pot cracked right now", from this wallet's work on the block
  * being mined now and nothing earlier (services/round-stake.ts). `lastFound` is
- * the height of the pool's last found block, 0 when unknown.
+ * the height of the pool's last found block, 0 when unknown. `counter` is
+ * Parasite's own total for the wallet: where it doesn't match the work counted
+ * here, the note says why.
  */
-export function stakeSection(st: RoundStake, lastFound: number): string {
+export function stakeSection(st: RoundStake, lastFound: number, counter: number | null = null): string {
   const share = st.roundPct > 0 && st.roundPct < 0.01 ? "&lt;0.01%" : `${st.roundPct.toFixed(2)}%`;
   const usd = (n: number, size: number) => (n > 0 ? ` <span class="dim" style="font-size:${size}px">≈ ${fmtUsd(n)}</span>` : "");
   const [value, sub] =
@@ -77,6 +80,10 @@ export function stakeSection(st: RoundStake, lastFound: number): string {
   const note = st.status !== "ok" ? "" : `
 <p class="muted-note">Counts only work done after the pool's last block${lastFound > 0 ? `, <strong>#${fmtInt(lastFound)}</strong>` : ""}.${
     st.earlierWorkDiff > 0 ? ` The <strong>${fmtWork(st.earlierWorkDiff)}</strong> this wallet did before that is left out.` : ""
+  }${
+    counter !== null && workSplit(counter, st).thisBlock && counter > (st.roundWorkDiff + st.earlierWorkDiff) * 1.01
+      ? ` Total Work on parasite.space says <strong>${fmtWork(counter)}</strong>. That counter runs a little high, so this goes by Parasite's block-by-block records, yours and everyone's.`
+      : ""
   }</p>`;
   const rental = !(st.rentalRoundPhd > 0) ? "" : `
 <div class="card" style="margin-top:12px"><div class="k">🏭 From rentals running now <span class="dim">· part of the cut above</span></div><div class="v">~${fmtInt(st.rentalStakeSats)} sats${usd(st.rentalStakeUsd, 18)}</div><div class="sub">from the <strong>${fmtPhd(st.rentalRoundPhd)}</strong> your active Refinery orders have delivered so far.</div></div>`;
@@ -146,6 +153,7 @@ export async function renderAddress(addressRaw: string): Promise<string> {
   // Your stake in the CURRENT pot. The math lives in services/round-stake.ts,
   // which the Profile's Parahawk section shares.
   const stake = roundStake({ rounds, potW: pm.W, potBlocks: o.potAge.blocks, btcUsd: btc, orders: u.orders ?? [] });
+  const thisBlock = u.accountWorkDiff === null ? null : workSplit(u.accountWorkDiff, stake).thisBlock;
   const luck = odo.luckRatio >= 1.1 ? "🍀 luckier than expected" : odo.luckRatio <= 0.9 ? "🥲 below expectation" : "≈ on expectation";
   const luckClass = odo.luckRatio >= 1.1 ? "green" : odo.luckRatio <= 0.9 ? "red" : "amber";
 
@@ -253,13 +261,13 @@ export async function renderAddress(addressRaw: string): Promise<string> {
 </div>
 
 <div class="grid statrow">
-  <div class="card"><div class="k">Lifetime work</div><div class="v">${fmtPhd(odo.lifetimePhd)}</div><div class="sub">${fmtDiff(odo.totalWorkDiff)} total work</div></div>
+  <div class="card"><div class="k">Lifetime work</div><div class="v">${fmtPhd(odo.lifetimePhd)}</div><div class="sub">${fmtDiff(odo.totalWorkDiff)} total work${thisBlock === null ? "" : ` · ${fmtThisBlock(thisBlock)}`}</div></div>
   <div class="card"><div class="k">Best difficulty</div><div class="v">${fmtDiff(odo.bestDiff)}</div><div class="sub">${fmtPct(odo.bestDiffBlockPercent, 3)} of a block</div></div>
   <div class="card"><div class="k">Live hashrate</div><div class="v">${fmtHashrate(u.hashratePhs)}</div></div>
   <div class="card"><div class="k">Luck</div><div class="v ${luckClass}">${odo.luckRatio.toFixed(2)}×</div><div class="sub">${luck}</div></div>
 </div>
 
-${stakeSection(stake, pm.lastBlockFoundHeight)}
+${stakeSection(stake, pm.lastBlockFoundHeight, u.accountWorkDiff)}
 
 ${blocksSection}
 

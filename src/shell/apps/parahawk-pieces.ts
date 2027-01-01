@@ -5,6 +5,7 @@
  * Styles: profile-parahawk.css (.ph-phk-*).
  */
 import "./profile-parahawk.css";
+import { fmtThisBlock, fmtWork } from "../../web/format";
 import { fmtDifficulty } from "../data/tick";
 import { h } from "../util/dom";
 
@@ -26,6 +27,8 @@ export interface PoolHeadline {
   activeOrders: number;
   /** Only this block's work counts. The numbers only mean something when `status` is "ok". */
   stake: { sats: number; usd: number; pct: number; status: "ok" | "private" | "unknown" };
+  /** All the wallet's work, and the share of it (0 to 1) done on this block. Absent from an answer cached before it was added. */
+  work?: { totalDiff: number | null; thisBlock: number | null };
   rentalStake: { sats: number; usd: number } | null;
   parasiteBadges: Array<{ key: string; emoji: string; name: string; count: number }>;
 }
@@ -111,15 +114,32 @@ function stakeTile(s: PoolHeadline["stake"], whose: "your" | "their"): HTMLEleme
   return tile(label, `~${int(s.sats)} sats`, [usd(s.usd) && `≈ ${usd(s.usd)}`, `${pct(s.pct)} of this block's work`].filter(Boolean).join(" · "), why);
 }
 
+/** What the "Total work" tile says: the total as on parasite.space, and how much of it was done on this block. */
+export function workWords(p: Pick<PoolHeadline, "work" | "stake">, whose: "your" | "their"): { value: string; note: string } | null {
+  if (!p.work) return null;
+  const { totalDiff, thisBlock } = p.work;
+  const hidden = p.stake.status === "private";
+  if (hidden && whose === "their") return { value: "hidden", note: "private on Parasite" };
+  if (totalDiff === null) return { value: "–", note: "Parasite's numbers aren't in right now" };
+  if (!(totalDiff > 0)) return { value: "0", note: "no work yet" };
+  return { value: fmtWork(totalDiff), note: thisBlock !== null ? fmtThisBlock(thisBlock) : hidden ? "private on Parasite" : "this block's part isn't in yet" };
+}
+
+function workTile(p: PoolHeadline, whose: "your" | "their"): HTMLElement | null {
+  const w = workWords(p, whose);
+  return w && tile("Total work", w.value, w.note, `Everything Parasite has counted for ${whose} wallet, on this block and the ones already found.`);
+}
+
 /**
- * The wallet page's headline numbers as four tiles, then the wallet's Parasite
- * badges. `whose` words the first tile ("your" / "their"); `rentalsNote` says
+ * The wallet page's headline numbers as tiles, then the wallet's Parasite
+ * badges. `whose` words the first tiles ("your" / "their"); `rentalsNote` says
  * where the rentals count comes from.
  */
 export function poolTiles(p: PoolHeadline, whose: "your" | "their", rentalsNote: string): HTMLElement[] {
   const out: HTMLElement[] = [];
   out.push(h("div", { class: "ph-phk-tiles" },
     stakeTile(p.stake, whose),
+    workTile(p, whose),
     tile("Hashrate", hashrate(p.hashratePhs), p.activeOrders > 0 ? `${p.activeOrders} rental${p.activeOrders === 1 ? "" : "s"} running` : p.hashratePhs > 0 ? "live" : "not mining right now"),
     tile("Best share", fmtDifficulty(p.bestDifficulty), p.bestDifficulty > 0 ? `${pct(p.bestDiffBlockPercent)} of a block` : "no shares yet"),
     tile("Rentals", int(p.refineryOrders), rentalsNote)));

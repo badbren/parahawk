@@ -22,7 +22,7 @@ let poolCalls: string[] = [];
 const headline = (address: string): PoolHeadline => ({
   address, hashratePhs: 1.5, bestDifficulty: 5e12, bestDiffBlockPercent: 0.003, lifetimePhd: 20, luckRatio: 1.1,
   cadosWon: 0, blocksFound: 0, blocksParticipated: 2, refineryOrders: 3, activeOrders: 1,
-  stake: { sats: 12_345, usd: 9.5, pct: 0.02, status: "ok" }, rentalStake: null, parasiteBadges: [],
+  stake: { sats: 12_345, usd: 9.5, pct: 0.02, status: "ok" }, rentalStake: null, work: { totalDiff: 4e11, thisBlock: 1 }, parasiteBadges: [],
   potAgeHours: 100, generatedAt: clock,
 });
 

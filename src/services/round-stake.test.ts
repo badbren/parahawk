@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MinerRounds } from "../data/parasite.js";
 import { PHD_TO_DIFF } from "../math/constants.js";
-import { roundStake, type RoundStakeInput } from "./round-stake.js";
+import { roundStake, workSplit, type RoundStakeInput } from "./round-stake.js";
 
 const T = 1e12;
 /** What a block leaves for the miners: 3.125 BTC less the finder's 1 BTC. */
@@ -93,5 +93,43 @@ describe("roundStake", () => {
 
   it("leaves the dollars out when there's no price", () => {
     expect(roundStake(input({ btcUsd: 0 }))).toMatchObject({ stakeSats: POT_SATS / 100, stakeUsd: 0, rentalStakeUsd: 0 });
+  });
+});
+
+describe("workSplit", () => {
+  const split = (counter: number | null, rounds: RoundStakeInput["rounds"], over: Partial<RoundStakeInput> = {}) => workSplit(counter, roundStake(input({ rounds, ...over })));
+
+  it("puts a wallet's whole total on this block when that's all it ever worked on", () => {
+    // Parasite's counter says 6.08T, its per-block records 5.85T, and there's no earlier block to put the rest on.
+    expect(split(6.076 * T, miner(5.854 * T))).toEqual({ totalDiff: 6.076 * T, thisBlock: 1 });
+  });
+
+  it("splits the total by the per-block records for someone who was here before", () => {
+    // 29.8T on this block and 14.3T on four earlier ones; the counter says 46.76T.
+    const s = split(46.76 * T, miner(29.8 * T, [6 * T, 5 * T, 3 * T, 0.3 * T]));
+    expect(s.totalDiff).toBe(46.76 * T);
+    expect(s.thisBlock).toBeCloseTo(29.8 / 44.1, 10);
+  });
+
+  it("puts none of it on this block for someone who stopped before it", () => {
+    expect(split(25 * T, miner(0, [24 * T]))).toEqual({ totalDiff: 25 * T, thisBlock: 0 });
+  });
+
+  it("doesn't hand a finished block's work to the new one while Parasite is still adding it up", () => {
+    // Just found: the 5.85T has left "this block" and isn't on the finished list yet.
+    expect(split(6.08 * T, miner(0.001 * T, [], 2), { potW: 0.05, potBlocks: 2 })).toEqual({ totalDiff: 6.08 * T, thisBlock: null });
+    // Once it is, the split is back.
+    expect(split(6.08 * T, miner(0.001 * T, [5.85 * T], 2), { potW: 0.05, potBlocks: 2 }).thisBlock).toBeCloseTo(0.001 / 5.851, 10);
+  });
+
+  it("keeps the total but claims no split for a private wallet, or when its blocks aren't in", () => {
+    for (const rounds of ["private", null] as const) expect(split(6 * T, rounds)).toEqual({ totalDiff: 6 * T, thisBlock: null });
+  });
+
+  it("goes by the records when they're all there is, or the counter is behind them", () => {
+    expect(split(null, miner(5 * T, [2 * T])).totalDiff).toBe(7 * T);
+    expect(split(6.9 * T, miner(5 * T, [2 * T])).totalDiff).toBe(7 * T);
+    expect(split(null, null)).toEqual({ totalDiff: null, thisBlock: null });
+    expect(split(null, miner(0))).toEqual({ totalDiff: 0, thisBlock: null });
   });
 });
